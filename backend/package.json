@@ -1,0 +1,16 @@
+{
+  "name": "desa-cibinuang-backend",
+  "version": "1.0.0",
+  "description": "Backend REST API untuk Sistem Informasi & Pelayanan Publik Desa Cibinuang",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node src/seed.js",
+    "test": "node --test test/api.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "license": "MIT"
+}
