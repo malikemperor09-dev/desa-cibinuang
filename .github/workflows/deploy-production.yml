@@ -170,7 +170,7 @@ jobs:
         run: |
           flutter pub get
           APK_HTTPS_URL="https://github.com/${{ github.repository }}/releases/download/v1.0.0-latest/Desa-Cibinuang-v1.0.0.apk"
-          flutter build web --release --no-tree-shake-icons \
+          flutter build web --release --pwa-strategy=none --no-tree-shake-icons \
             --dart-define=API_BASE_URL="$PROD_API_URL" \
             --dart-define=ANDROID_APK_URL="$APK_HTTPS_URL"
           cp build/web/index.html build/web/404.html
