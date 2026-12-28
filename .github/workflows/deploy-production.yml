@@ -12,22 +12,18 @@ permissions:
   contents: write
 
 jobs:
-  # 0. Keep-alive khusus jadwal cron (hanya berjalan jika PRODUCTION_API_URL telah diset)
+  # 0. Keep-alive khusus jadwal cron (agar database Supabase Free Tier tidak terkena auto-pause 7 hari)
   supabase-keepalive:
     name: Supabase Free Tier Anti-Pause Keepalive
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Production API &Profil Database Query
+      - name: Ping Production API & Profil Database Query
         env:
-          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
+          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL || 'https://jomwsdlosfwgvxmilopg.supabase.co/functions/v1/api' }}
         run: |
-          if [ -n "$PROD_API_URL" ]; then
-            curl -fsSL "$PROD_API_URL/api/profil" > /dev/null
-            echo "Supabase PostgreSQL & Edge Function keep-alive succeeded."
-          else
-            echo "PRODUCTION_API_URL belum dikonfigurasi di GitHub Variables/Secrets."
-          fi
+          curl -fsSL "$PROD_API_URL/api/profil" > /dev/null
+          echo "Supabase PostgreSQL & Edge Function keep-alive succeeded."
 
   # 1. Uji Backend REST API, Database, Keamanan RBAC, QR, & Privacy-by-Design (Node 24 LTS dengan node:sqlite stabil)
   backend-verify:
@@ -125,13 +121,12 @@ jobs:
 
       - name: Build Production Signed Release APK
         env:
-          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
+          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL || 'https://jomwsdlosfwgvxmilopg.supabase.co/functions/v1/api' }}
         run: |
-          if [ -n "$PROD_API_URL" ]; then
-            flutter build apk --release --no-tree-shake-icons --dart-define=API_BASE_URL="$PROD_API_URL"
-          else
-            flutter build apk --release --no-tree-shake-icons
-          fi
+          APK_HTTPS_URL="https://github.com/${{ github.repository }}/releases/download/v1.0.0-latest/Desa-Cibinuang-v1.0.0.apk"
+          flutter build apk --release --no-tree-shake-icons \
+            --dart-define=API_BASE_URL="$PROD_API_URL" \
+            --dart-define=ANDROID_APK_URL="$APK_HTTPS_URL"
           cp build/app/outputs/flutter-apk/app-release.apk Desa-Cibinuang-v1.0.0.apk
 
       - name: Upload Signed Release APK Artifact
@@ -171,18 +166,13 @@ jobs:
 
       - name: Build Production Flutter Web
         env:
-          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
+          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL || 'https://jomwsdlosfwgvxmilopg.supabase.co/functions/v1/api' }}
         run: |
           flutter pub get
           APK_HTTPS_URL="https://github.com/${{ github.repository }}/releases/download/v1.0.0-latest/Desa-Cibinuang-v1.0.0.apk"
-          if [ -n "$PROD_API_URL" ]; then
-            flutter build web --release --no-tree-shake-icons \
-              --dart-define=API_BASE_URL="$PROD_API_URL" \
-              --dart-define=ANDROID_APK_URL="$APK_HTTPS_URL"
-          else
-            flutter build web --release --no-tree-shake-icons \
-              --dart-define=ANDROID_APK_URL="$APK_HTTPS_URL"
-          fi
+          flutter build web --release --no-tree-shake-icons \
+            --dart-define=API_BASE_URL="$PROD_API_URL" \
+            --dart-define=ANDROID_APK_URL="$APK_HTTPS_URL"
           cp build/web/index.html build/web/404.html
 
       - name: Deploy to Firebase Hosting Spark Plan (Rp0)

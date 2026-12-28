@@ -437,8 +437,15 @@ async function parseBody(req: Request): Promise<Record<string, unknown>> {
 }
 
 function normalizePath(urlPathname: string): string {
-  // Strip Supabase Edge Function prefix `/functions/v1/api` or `/api` when routed via Edge Function name `api`
-  let p = urlPathname.replace(/^\/functions\/v1\/api/, "");
+  // Supabase Edge runtime passes `/api/...` (function slug + subpath) OR `/functions/v1/api/...`
+  let p = urlPathname;
+  if (p.startsWith("/functions/v1/api")) {
+    p = p.slice("/functions/v1/api".length);
+  } else if (p === "/api") {
+    p = "/";
+  } else if (p.startsWith("/api/")) {
+    p = p.slice("/api".length);
+  }
   if (!p.startsWith("/")) p = "/" + p;
   p = p.replace(/\/+$/, "") || "/";
   return p;
@@ -628,6 +635,20 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && pathname === "/api/lembaga") {
       const { data } = await supabase.from("lembaga").select("*").order("urutan", { ascending: true }).order("id", { ascending: true });
       return jsonRes(req, 200, { success: true, data: (data || []).map(formatLembagaRow) });
+    }
+
+    const lembagaDetailMatch = pathname.match(/^\/api\/lembaga\/(\d+)$/);
+    if (method === "GET" && lembagaDetailMatch) {
+      const { data } = await supabase.from("lembaga").select("*").eq("id", Number(lembagaDetailMatch[1])).maybeSingle();
+      if (!data) return errRes(req, 404, "Lembaga desa tidak ditemukan.");
+      return jsonRes(req, 200, { success: true, data: formatLembagaRow(data) });
+    }
+
+    const beritaDetailMatch = pathname.match(/^\/api\/berita\/(\d+)$/);
+    if (method === "GET" && beritaDetailMatch) {
+      const { data } = await supabase.from("berita").select("*").eq("id", Number(beritaDetailMatch[1])).maybeSingle();
+      if (!data) return errRes(req, 404, "Berita tidak ditemukan.");
+      return jsonRes(req, 200, { success: true, data });
     }
 
     if (method === "GET" && pathname === "/api/berita") {

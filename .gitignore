@@ -71,7 +71,9 @@ backend/uploads/*
 # Widget Preview related
 .widget_preview/
 
-# Firebase CLI local hosting cache
+# Supabase CLI local temp metadata
+supabase/.temp/
+supabase/.branches/
 .firebase/
 firebase-debug.log
 firebase-debug.*.log
