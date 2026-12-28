@@ -4,11 +4,15 @@
     "ignore": [
       "firebase.json",
       "**/.*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "**/*.apk",
+      "**/*.exe",
+      "**/*.msi",
+      "**/*.bat"
     ],
     "rewrites": [
       {
-        "source": "!/downloads/**",
+        "source": "**",
         "destination": "/index.html"
       }
     ],
@@ -27,19 +31,6 @@
           {
             "key": "Referrer-Policy",
             "value": "strict-origin-when-cross-origin"
-          }
-        ]
-      },
-      {
-        "source": "/downloads/*.apk",
-        "headers": [
-          {
-            "key": "Content-Type",
-            "value": "application/vnd.android.package-archive"
-          },
-          {
-            "key": "Content-Disposition",
-            "value": "attachment; filename=\"Desa-Cibinuang-v1.0.0.apk\""
           }
         ]
       }

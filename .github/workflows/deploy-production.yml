@@ -169,12 +169,6 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Download Signed Android APK for Footer
-        uses: actions/download-artifact@v4
-        with:
-          name: desa-cibinuang-android-apk
-          path: apk_dist
-
       - name: Build Production Flutter Web
         env:
           PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
@@ -189,8 +183,6 @@ jobs:
             flutter build web --release --no-tree-shake-icons \
               --dart-define=ANDROID_APK_URL="$APK_HTTPS_URL"
           fi
-          mkdir -p build/web/downloads
-          cp apk_dist/Desa-Cibinuang-v1.0.0.apk build/web/downloads/desa-cibinuang-release.apk
           cp build/web/index.html build/web/404.html
 
       - name: Deploy to Firebase Hosting Spark Plan (Rp0)
