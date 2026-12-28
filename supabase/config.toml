@@ -1,0 +1,13 @@
+project_id = "desa-cibinuang"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[functions.api]
+enabled = true
+# Custom JWT (HMAC-SHA256) & public citizen endpoints are verified directly inside the Edge Function
+verify_jwt = false

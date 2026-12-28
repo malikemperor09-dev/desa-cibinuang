@@ -12,7 +12,24 @@ function hashPassword(password) {
 }
 
 function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    const salt = parts[2];
+    const keyBuf = Buffer.from(parts[3], 'hex');
+    const derivedBuf = crypto.pbkdf2Sync(
+      String(password),
+      salt,
+      iterations,
+      keyBuf.length,
+      'sha256'
+    );
+    if (keyBuf.length !== derivedBuf.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  }
+  if (!storedHash.includes(':')) return false;
   const [salt, keyHex] = storedHash.split(':');
   const keyBuf = Buffer.from(keyHex, 'hex');
   const derivedBuf = crypto.scryptSync(String(password), salt, keyBuf.length);

@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.io.File
 import java.io.FileInputStream
 
 plugins {
@@ -43,7 +44,10 @@ android {
             create("release") {
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
-                storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+                storeFile = keystoreProperties.getProperty("storeFile")?.let { pathStr ->
+                    val f = File(pathStr)
+                    if (f.isAbsolute) f else file(pathStr)
+                }
                 storePassword = keystoreProperties.getProperty("storePassword")
             }
         }

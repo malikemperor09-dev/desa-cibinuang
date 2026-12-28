@@ -9,6 +9,8 @@
     "seed": "node src/seed.js",
     "backup": "node src/backup.js backup",
     "restore": "node src/backup.js restore",
+    "backup:supabase": "node src/supabase_backup.js export",
+    "restore:supabase": "node src/supabase_backup.js restore",
     "test": "node --test test/api.test.js"
   },
   "engines": {

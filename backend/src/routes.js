@@ -2528,7 +2528,7 @@ async function handleRequest(req, res) {
     const path = require('node:path');
     const rawName = decodeURIComponent(downloadBackupMatch[1]);
     const safeBase = path.basename(rawName);
-    if (safeBase !== rawName || !safeBase.endsWith('.db')) {
+    if (safeBase !== rawName || (!safeBase.endsWith('.db') && !safeBase.endsWith('.json'))) {
       return sendError(res, 400, 'Nama file backup tidak valid.');
     }
     const target = path.resolve(config.backupDir, safeBase);

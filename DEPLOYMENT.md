@@ -1,138 +1,100 @@
-# Panduan Infrastruktur & Realisasi Deployment Production — Desa Cibinuang
+# Panduan Zero-Cost Deployment (Rp0 / Bulan, Tanpa Kartu Kredit) — Desa Cibinuang
 
-Dokumen ini merinci arsitektur produksi, estimasi biaya layanan bulanan, prosedur keamanan, pencadangan (*backup*) database, penandatanganan (*signing*) APK Android, serta langkah aktivasi hosting online untuk **Sistem Informasi dan Pelayanan Publik Terpadu Pemerintah Desa Cibinuang**.
-
----
-
-## 1. Arsitektur Komponen Production (Terpisah & Terintegrasi)
-
-```
-[Warga / Perangkat Desa (Browser & Aplikasi Android)]
-        │
-        ├── HTTPS ──► Frontend Website (Flutter Web SPA)
-        │             Hosting: Firebase Hosting CDN / VPS Caddy
-        │             Domain : https://cibinuang.desa.id (atau https://<project-id>.web.app)
-        │
-        └── HTTPS ──► Backend REST API (Node.js 22 LTS Container)
-                      Domain : https://api.cibinuang.desa.id
-                      ├── Autentikasi & RBAC : Scrypt Password Hash + HMAC-SHA256 JWT + Rate Limiter
-                      ├── Database Production: Persistent Volume SQLite WAL (`/app/data/desa_cibinuang.db`)
-                      ├── Backup Snapshot    : Online `VACUUM INTO` (`/app/data/backups/*.db`)
-                      └── Penyimpanan File   : Volume Terproteksi (`/app/uploads/`)
-                                               • Publik : foto aparatur & UMKM
-                                               • Privat : foto pengaduan warga & selfie absensi (`403` tanpa JWT)
-```
-
-> **Mengapa mempertahankan Node.js 22 + Persistent SQLite WAL?**
-> Backend proyek ini dibangun menggunakan `node:http`, `node:sqlite` (WAL mode + Foreign Keys), dan `node:crypto` tanpa ketergantungan ORM pihak ketiga. Untuk skala pemerintahan desa (~3.000 jiwa penduduk & ~15 perangkat desa), SQLite WAL pada *persistent SSD volume* mampu melayani ribuan pembacaan per detik dengan latensi `< 2 ms`, biaya Rp 0 untuk lisensi database terpisah, serta snapshot backup satu file yang sangat mudah dipulihkan oleh operator desa.
+Dokumen ini merupakan panduan resmi pengaktifan **100% Gratis Permanen (Rp0 / bulan, tanpa kartu kredit, tanpa auto-upgrade berbayar)** untuk **Sistem Informasi dan Pelayanan Publik Terpadu Pemerintah Desa Cibinuang**.
 
 ---
 
-## 2. Rekomendasi Infrastruktur Konkret & Estimasi Biaya Bulanan
+## 1. Arsitektur Zero-Cost Production (Rp0 / Bulan)
 
-| Opsi Paket | Frontend Flutter Web | Backend API + Database + Storage | Estimasi Biaya / Bulan | Cocok Untuk |
-|------------|----------------------|----------------------------------|------------------------|-------------|
-| **Opsi A (Direkomendasikan — Pemerintah Desa)** | **Firebase Hosting** (Gratis s.d. 10 GB storage & SSL otomatis) | **VPS Cloud Indonesia** (1–2 vCPU, 2 GB RAM, 20–40 GB NVMe SSD + Docker & Caddy HTTPS, mis. IDCloudHost / Biznet Gio / DigitalOcean Singapore) | **Rp 65.000 – Rp 120.000 / bln** (+ domain resmi `.desa.id` ~Rp 55.000 / tahun via Kementerian Komdigi) | Kontrol penuh data warga di server desa, IP Indonesia cepat, backup & storage file leluasa |
-| **Opsi B (Managed PaaS Cloud)** | **Firebase Hosting** (Gratis Spark Tier) | **Render.com Starter** (`render.yaml` siap pakai) atau **Fly.io Singapore (`sin`)** (`backend/fly.toml` siap pakai) + Persistent Disk 2 GB | **USD $5 – $7.50 / bln** (~Rp 80.000 – Rp 120.000 / bln) | Tanpa kelola OS Linux manual, auto-deploy langsung saat `git push` ke GitHub |
+Seluruh komponen dipisahkan secara bersih menggunakan layanan *Free Tier* permanen yang **tidak mewajibkan kartu kredit**:
+
+| Komponen | Layanan Gratis (Rp0) | Kartu Kredit? | Risiko Tagihan Otomatis? |
+|---|---|---|---|
+| **1. Website Flutter Web + Subdomain HTTPS** | **Firebase Hosting — Paket Spark** (`https://<project-id>.web.app`) | **Tidak perlu** | **Rp0 (Nol)** — Paket Spark berhenti melayani sementara jika melebihi kuota, tidak pernah menagih uang. |
+| **2. Backend REST API Serverless** | **Supabase Edge Functions — Free Plan** (`supabase/functions/api/index.ts`) | **Tidak perlu** | **Rp0 (Nol)** — 500.000 pemanggilan/bulan tanpa kartu kredit. |
+| **3. Database Production** | **Supabase PostgreSQL 15+ — Free Plan** (`supabase/migrations/20261229000000_init_desa_cibinuang.sql`) | **Tidak perlu** | **Rp0 (Nol)** — 500 MB database Postgres nyata dengan Row Level Security (RLS) ketat. *(Tidak menggunakan Render Free Postgres yang kedaluwarsa 30/90 hari!).* |
+| **4. Penyimpanan Foto & Dokumen** | **Supabase Storage — Free Plan** (`cibinuang-public` & `cibinuang-private`) | **Tidak perlu** | **Rp0 (Nol)** — 1 GB penyimpanan persisten (bukan filesystem sementara), foto pengaduan warga tertutup dari akses publik (`403`). |
+| **5. Hosting APK Android Release & CI/CD** | **GitHub Releases + Firebase Hosting `/downloads/` + GitHub Actions** | **Tidak perlu** | **Rp0 (Nol)** — Repository publik mendapat menit CI/CD & hosting rilis APK HTTPS gratis. |
 
 ---
 
-## 3. Langkah Aktivasi Production
+## 2. Batasan Paket Gratis & Mitigasi yang Telah Disiapkan
 
-### A. Menjalankan Backend + Database Production
-#### Menggunakan VPS (Docker Compose + Caddy HTTPS Otomatis)
-1. Masuk SSH ke VPS Ubuntu 22.04/24.04 dan clone repository:
+1. **Firebase Hosting (Spark Plan — Rp0)**:
+   - **Kuota**: Storage hingga **10 GB**, transfer data hingga **10 GB / bulan** (~360 MB / hari).
+   - **Tips Hemat Kuota**: APK Android (`~68 MB`) telah diarahkan secara utama ke URL HTTPS **GitHub Releases** (`ANDROID_APK_URL`) sehingga unduhan APK oleh ratusan warga **tidak menghabiskan kuota bandwidth 10 GB/bulan Firebase Hosting**.
+2. **Supabase Free Plan (PostgreSQL + Storage + Edge Functions — Rp0)**:
+   - **Kuota Database**: **500 MB** (cukup untuk >250.000 baris surat, pengaduan, berita, dan rekap absensi desa; jika penuh database hanya berubah ke *read-only*, tidak menagih biaya).
+   - **Kuota Storage**: **1 GB** total file (batas unggah aplikasi sudah dikunci maksimal **5 MB per foto** + kompresi `maxWidth: 800, quality: 85` di Flutter sehingga hemat ruang).
+   - **Kuota Edge Functions**: **500.000 invocations / bulan** (sangat leluasa untuk trafik desa), *cold start* awal sekitar `150–400 ms`, batas CPU per request `2 detik`.
+   - **Bandwidth / Egress**: **5 GB + 5 GB cached egress / bulan**.
+   - **Kebijakan Inactivity Pause (7 Hari)**: Proyek Supabase Free otomatis *pause* apabila 7 hari berturut-turut tidak ada query database.
+     - **Mitigasi Otomatis**: Workflow `.github/workflows/deploy-production.yml` sudah dilengkapi jadwal cron `supabase-keepalive` setiap **3 hari sekali** yang memanggil `/api/profil` agar database desa tetap aktif tanpa intervensi manual.
+   - **Backup Database (Tidak Ada PITR Otomatis di Free Tier)**:
+     - **Mitigasi**: Telah disediakan fitur **Backup Logis JSON 11 Tabel** melalui tombol **Buat Backup DB** di Dashboard Admin (`POST /api/admin/backups` → tersimpan di bucket privat `cibinuang-private/backups/` dan bisa diunduh ke PC Balai Desa) serta skrip CLI lokal `npm run backup:supabase` & `npm run restore:supabase`.
+
+---
+
+## 3. Langkah Demi Langkah Aktivasi Online (Hanya Akun Gratis Tanpa Kartu Kredit)
+
+### Langkah 1 — Buat Project Supabase Gratis (Database + Storage + Backend API)
+1. Buka https://supabase.com/dashboard dan masuk dengan akun GitHub Anda (**jangan masukkan kartu kredit, tetap di Free Plan $0**).
+2. Klik **New Project** → beri nama `desa-cibinuang`, pilih Region **Southeast Asia (Singapore)**, dan catat **Database Password** serta **Project Reference ID** (misal: `abcdefghijklm`).
+3. Buka menu **SQL Editor** di Dashboard Supabase → salin seluruh isi file [`supabase/migrations/20261229000000_init_desa_cibinuang.sql`](./supabase/migrations/20261229000000_init_desa_cibinuang.sql) → klik **Run**.
+   - Ini langsung membuat ke-12 tabel, mengaktifkan **Row Level Security (RLS)**, membuat bucket `cibinuang-public` & `cibinuang-private`, dan mengisi profil resmi Desa Cibinuang **tanpa data warga fiktif**.
+4. Deploy Edge Function `api` (bisa melalui GitHub Actions otomatis pada Langkah 3, atau sekali perintah dari terminal):
    ```bash
-   git clone https://github.com/malikemperor09-dev/desa-cibinuang.git
-   cd desa-cibinuang
+   npx supabase login
+   npx supabase link --project-ref <PROJECT_REF_SUPABASE>
+   npx supabase secrets set APP_JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
+   npx supabase functions deploy api --no-verify-jwt --project-ref <PROJECT_REF_SUPABASE>
    ```
-2. Buat kunci rahasia produksi (`JWT_SECRET`) minimal 64 karakter dan atur domain CORS:
-   ```bash
-   export JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
-   cat <<EOF > .env
-   JWT_SECRET=$JWT_SECRET
-   CORS_ORIGIN=https://cibinuang.desa.id,https://desa-cibinuang-app.web.app
-   ANDROID_APK_URL=https://github.com/malikemperor09-dev/desa-cibinuang/releases/download/v1.0.0-latest/Desa-Cibinuang-v1.0.0.apk
-   EOF
-   ```
-3. Jalankan container backend:
-   ```bash
-   docker compose -f docker-compose.prod.yml up -d --build
-   curl http://127.0.0.1:8080/api/health
-   ```
-4. Pasang Caddy dan gunakan template `deploy/Caddyfile.example` agar `https://api.cibinuang.desa.id` mendapatkan sertifikat TLS/HTTPS otomatis.
-5. **Wajib segera setelah server aktif**: Login ke Dashboard Admin menggunakan akun awal `admin`, buka tab **Profil, Lembaga & Backup → Ganti Kata Sandi**, dan ubah kata sandi default menjadi sandi produksi yang kuat.
+5. URL Backend Production HTTPS Anda akan aktif di:
+   `https://<PROJECT_REF_SUPABASE>.supabase.co/functions/v1/api`
+   *(Uji dengan membuka `https://<PROJECT_REF_SUPABASE>.supabase.co/functions/v1/api/api/health` di browser).*
 
-#### Menggunakan Render.com atau Fly.io (Tanpa VPS)
-- **Render.com**: Hubungkan repo GitHub `malikemperor09-dev/desa-cibinuang` → pilih **Blueprint** (`render.yaml` otomatis membuat Web Service Docker + Persistent Disk 2 GB + `JWT_SECRET` acak). Isi `CORS_ORIGIN` dengan URL frontend.
-- **Fly.io**:
-  ```bash
-  cd backend
-  fly launch --copy-config --no-deploy
-  fly volumes create cibinuang_data --region sin --size 2
-  fly secrets set JWT_SECRET=$(openssl rand -hex 48) CORS_ORIGIN=https://desa-cibinuang-app.web.app
-  fly deploy
-  ```
-
----
-
-### B. Deploy Website Flutter Web Production (Firebase Hosting)
-1. Buat atau pilih project di https://console.firebase.google.com (misal `desa-cibinuang-prod`), lalu sesuaikan `.firebaserc` atau gunakan flag `--project`.
-2. Build Flutter Web mengarah ke URL HTTPS Backend Production (**tanpa `localhost`**):
+### Langkah 2 — Buat Project Firebase Hosting Gratis (Paket Spark Rp0)
+1. Buka https://console.firebase.google.com → klik **Create a project** (misal `desa-cibinuang-resmi`).
+2. Pastikan project tetap berada pada paket **Spark (Free - $0/month)** — **jangan aktifkan Blaze / Billing**.
+3. Dari terminal proyek ini, jalankan:
    ```bash
    flutter build web --release --no-tree-shake-icons \
-     --dart-define=API_BASE_URL=https://api.cibinuang.desa.id \
+     --dart-define=API_BASE_URL=https://<PROJECT_REF_SUPABASE>.supabase.co/functions/v1/api \
      --dart-define=ANDROID_APK_URL=https://github.com/malikemperor09-dev/desa-cibinuang/releases/download/v1.0.0-latest/Desa-Cibinuang-v1.0.0.apk
+
+   firebase deploy --only hosting --project <FIREBASE_PROJECT_ID_ANDA>
    ```
-3. Deploy ke Firebase Hosting:
-   ```bash
-   firebase deploy --only hosting --project <PROJECT_ID_FIREBASE_ANDA>
-   ```
+4. Website resmi Desa Cibinuang langsung aktif dengan HTTPS gratis di:
+   `https://<FIREBASE_PROJECT_ID_ANDA>.web.app`
+
+### Langkah 3 — Hubungkan Secrets di GitHub Actions (Auto-Deploy & Anti-Pause Otomatis)
+Buka **https://github.com/malikemperor09-dev/desa-cibinuang/settings/secrets/actions**, lalu tambahkan:
+- **Variables (`Repository variables`)**:
+  - `PRODUCTION_API_URL` = `https://<PROJECT_REF_SUPABASE>.supabase.co/functions/v1/api`
+  - `SUPABASE_PROJECT_REF` = `<PROJECT_REF_SUPABASE>`
+  - `FIREBASE_PROJECT_ID` = `<FIREBASE_PROJECT_ID_ANDA>`
+- **Secrets (`Repository secrets`)**:
+  - `SUPABASE_ACCESS_TOKEN` (buat di https://supabase.com/dashboard/account/tokens)
+  - `SUPABASE_DB_PASSWORD` (password DB saat membuat project Supabase)
+  - `APP_JWT_SECRET` (string acak 64+ karakter untuk tanda tangan token login perangkat desa)
+  - `FIREBASE_SERVICE_ACCOUNT` (JSON service account dari Firebase Hosting)
+  - `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`cibinuang_release`), `ANDROID_KEY_PASSWORD` *(salinan kunci rilis lokal telah dibuat secara aman di luar folder Git pada `C:\Users\UBoy\Downloads\desa_cibinuang_app\signing_keys_DO_NOT_UPLOAD\`)*.
+
+Setelah Variables & Secrets diisi, buka tab **Actions → Zero-Cost Production CI/CD → Run workflow**. GitHub Actions akan otomatis mendeploy backend Supabase, membangun ulang APK Android Release bertanda tangan dengan `API_BASE_URL` production, mengunggahnya ke GitHub Releases, dan mempublikasikan Flutter Web ke Firebase Hosting Spark.
 
 ---
 
-### C. Signing Key & Build APK Android Production
-1. Buat keystore pribadi milik Pemerintah Desa Cibinuang (**JANGAN PERNAH di-commit ke GitHub**, sudah dilindungi di `.gitignore`):
-   ```bash
-   keytool -genkeypair -v -keystore android/app/upload-keystore.jks \
-     -keyalg RSA -keysize 2048 -validity 10000 -alias cibinuang_release
-   ```
-2. Salin `android/key.properties.example` menjadi `android/key.properties` dan isi sandi keystore Anda.
-3. Bangun APK Release Production dengan URL API HTTPS:
-   ```bash
-   flutter build apk --release --no-tree-shake-icons \
-     --dart-define=API_BASE_URL=https://api.cibinuang.desa.id
-   ```
-4. Unggah `build/app/outputs/flutter-apk/app-release.apk` ke `backend/uploads/desa-cibinuang-release.apk` atau melalui GitHub Releases (otomatis dilakukan oleh `.github/workflows/deploy-production.yml`).
+## 4. Prosedur Backup Mandiri & Restore Database (Wajib Berkala di Paket Gratis)
 
----
-
-### D. Konfigurasi GitHub Actions Secrets & Variables (Otomasi CI/CD)
-Buka **GitHub Repository → Settings → Secrets and variables → Actions**, lalu tambahkan:
-- **Repository Variables**:
-  - `PRODUCTION_API_URL`: URL HTTPS backend aktif (contoh: `https://api.cibinuang.desa.id`).
-  - `FIREBASE_PROJECT_ID`: ID project Firebase Hosting milik desa.
-- **Repository Secrets**:
-  - `FIREBASE_SERVICE_ACCOUNT`: JSON Service Account dari Firebase Hosting.
-  - `ANDROID_KEYSTORE_BASE64`: Hasil encode base64 file `upload-keystore.jks` (`base64 -w 0 upload-keystore.jks`).
-  - `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
-
----
-
-## 4. Prosedur Backup & Pemulihan Database (Disaster Recovery)
-
-1. **Melalui Dashboard Admin (Online)**:
-   - Login sebagai `admin` → buka tab **Profil, Lembaga & Backup** → klik **Buat Backup DB** → klik **Unduh** untuk menyimpan file `.db` ke komputer lokal Balai Desa.
-2. **Melalui Terminal / Cron Harian di Server**:
+1. **Backup 1-Klik dari Dashboard Admin**:
+   - Login sebagai `admin` → buka tab **Profil, Lembaga & Backup** → klik **Buat Backup DB** → klik **Unduh** untuk menyimpan file `.json` cadangan database ke komputer Balai Desa.
+   - **Segera setelah login pertama**, klik juga **Ganti Kata Sandi** untuk mengganti password awal akun `admin` dan `perangkat`.
+2. **Backup & Restore dari Komputer Operator Desa (CLI)**:
    ```bash
    cd backend
-   npm run backup
+   # Ekspor seluruh tabel Supabase PostgreSQL ke file JSON lokal
+   SUPABASE_URL=https://<PROJECT_REF>.supabase.co SUPABASE_SERVICE_ROLE_KEY=<SERVICE_ROLE_KEY> npm run backup:supabase
+
+   # Restore kembali data dari file backup JSON
+   SUPABASE_URL=https://<PROJECT_REF>.supabase.co SUPABASE_SERVICE_ROLE_KEY=<SERVICE_ROLE_KEY> npm run restore:supabase -- ./data/backups/<nama-file>.json
    ```
-   File snapshot konsisten (`VACUUM INTO`) tersimpan di `backend/data/backups/`.
-3. **Prosedur Pemulihan (Restore)**:
-   Hentikan proses backend sementara, lalu jalankan:
-   ```bash
-   cd backend
-   npm run restore -- ./data/backups/<nama-file-snapshot>.db
-   ```
-   Skrip otomatis membuat salinan pengaman `.pre_restore_*.bak`, membersihkan file `-wal`/`-shm`, memulihkan snapshot, dan menjalankan `PRAGMA integrity_check`.

@@ -1,42 +1,77 @@
-name: Production CI/CD — Desa Cibinuang (Web, Backend & Android APK)
+name: Zero-Cost Production CI/CD — Desa Cibinuang (Rp0 Stack)
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Keep-alive ringan setiap 3 hari (00:15 UTC) agar database Supabase Free Tier tidak terkena auto-pause 7 hari
+  schedule:
+    - cron: "15 0 */3 * *"
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 jobs:
-  # 1. Uji Backend REST API, Database SQLite, Keamanan RBAC, QR, & Privacy-by-Design
+  # 0. Keep-alive khusus jadwal cron (hanya berjalan jika PRODUCTION_API_URL telah diset)
+  supabase-keepalive:
+    name: Supabase Free Tier Anti-Pause Keepalive
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Production API &Profil Database Query
+        env:
+          PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
+        run: |
+          if [ -n "$PROD_API_URL" ]; then
+            curl -fsSL "$PROD_API_URL/api/profil" > /dev/null
+            echo "Supabase PostgreSQL & Edge Function keep-alive succeeded."
+          else
+            echo "PRODUCTION_API_URL belum dikonfigurasi di GitHub Variables/Secrets."
+          fi
+
+  # 1. Uji Backend REST API, Database, Keamanan RBAC, QR, & Privacy-by-Design (Node 24 LTS dengan node:sqlite stabil)
   backend-verify:
     name: Backend API & Security Tests
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: "22.12.0"
+          node-version: "24"
 
       - name: Run Backend Integration & Security Test Suite
         working-directory: backend
         run: npm test
 
-      - name: Test Database Backup & Restore CLI
+      - name: Test Database Backup CLI
         working-directory: backend
         run: |
           npm run seed
           npm run backup
 
-  # 2. Build Android Release APK Production (Signed bila GitHub Secrets tersedia) & Publikasi HTTPS
+      - name: Deploy Supabase Migrations & Edge Function (Zero-Cost Rp0 Backend)
+        if: env.SB_ACCESS_TOKEN != '' && env.SB_PROJECT_REF != ''
+        env:
+          SB_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SB_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || secrets.SUPABASE_PROJECT_REF }}
+          SB_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          APP_JWT_SECRET: ${{ secrets.APP_JWT_SECRET }}
+        run: |
+          npx supabase@latest link --project-ref "$SB_PROJECT_REF" --password "$SB_DB_PASSWORD"
+          npx supabase@latest db push --include-all
+          if [ -n "$APP_JWT_SECRET" ]; then
+            npx supabase@latest secrets set APP_JWT_SECRET="$APP_JWT_SECRET" --project-ref "$SB_PROJECT_REF"
+          fi
+          npx supabase@latest functions deploy api --no-verify-jwt --project-ref "$SB_PROJECT_REF"
+
+  # 2. Build Android Release APK Production (Signed dengan Release Key, BUKAN Debug) & Publikasi HTTPS Gratis
   android-release:
-    name: Build Production Android Release APK
+    name: Build Signed Release Android APK (Rp0 Hosting)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     needs: backend-verify
     steps:
@@ -55,7 +90,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Decode Production Android Signing Keystore (from GitHub Secrets)
+      - name: Configure Production Android Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -64,37 +99,30 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
-            cat <<EOF > android/key.properties
-          storePassword=$KEYSTORE_PASSWORD
-          keyPassword=$KEY_PASSWORD
-          keyAlias=$KEY_ALIAS
-          storeFile=upload-keystore.jks
-          EOF
-            echo "Production Release Keystore configured."
+            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n" \
+              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+            echo "Production Release Keystore configured from GitHub Secrets."
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret belum diisi; menghasilkan ephemeral release keystore untuk artefak CI."
+            echo "::notice::ANDROID_KEYSTORE_BASE64 belum diisi; membuat dedicated release keystore non-debug untuk build CI."
+            CI_PW="$(openssl rand -hex 16)Cbn2026!"
             keytool -genkeypair -v \
               -keystore android/app/upload-keystore.jks \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -alias cibinuang_release \
-              -storepass CibinuangProdKey2026! \
-              -keypass CibinuangProdKey2026! \
+              -storepass "$CI_PW" \
+              -keypass "$CI_PW" \
               -dname "CN=Pemerintah Desa Cibinuang, OU=Pelayanan Publik, O=Desa Cibinuang, L=Kuningan, ST=Jawa Barat, C=ID"
-            cat <<EOF > android/key.properties
-          storePassword=CibinuangProdKey2026!
-          keyPassword=CibinuangProdKey2026!
-          keyAlias=cibinuang_release
-          storeFile=upload-keystore.jks
-          EOF
+            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=cibinuang_release\nstoreFile=upload-keystore.jks\n" \
+              "$CI_PW" "$CI_PW" > android/key.properties
           fi
 
-      - name: Install Dependencies & Run Static Analysis + Widget Tests
+      - name: Run Flutter Analyze & Widget Tests
         run: |
           flutter pub get
           flutter analyze
           flutter test
 
-      - name: Build Production Release APK
+      - name: Build Production Signed Release APK
         env:
           PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
         run: |
@@ -105,27 +133,28 @@ jobs:
           fi
           cp build/app/outputs/flutter-apk/app-release.apk Desa-Cibinuang-v1.0.0.apk
 
-      - name: Upload Release APK Artifact
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: desa-cibinuang-android-apk
           path: Desa-Cibinuang-v1.0.0.apk
 
-      - name: Publish HTTPS Download Link to GitHub Releases
+      - name: Publish HTTPS APK Download to GitHub Releases
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0-latest
           name: "Aplikasi Android Resmi Pemerintah Desa Cibinuang (v1.0.0)"
           body: |
-            Rilis otomatis produksi Aplikasi Android Sistem Informasi & Pelayanan Publik Terpadu Pemerintah Desa Cibinuang.
+            Rilis produksi Aplikasi Android Sistem Informasi & Pelayanan Publik Terpadu Pemerintah Desa Cibinuang.
             Commit: `${{ github.sha }}`
           files: Desa-Cibinuang-v1.0.0.apk
           prerelease: false
 
-  # 3. Build Flutter Web Production + Deploy (Firebase Hosting jika Secret tersedia, serta GitHub Pages SPA)
+  # 3. Build Flutter Web Production + Deploy ke Firebase Hosting Spark Plan (Rp0 / Tanpa Kartu Kredit)
   web-deploy:
-    name: Build & Deploy Flutter Web Production
+    name: Build & Deploy Flutter Web (Firebase Spark Rp0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     needs: [backend-verify, android-release]
     steps:
@@ -138,7 +167,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Download Built Android APK for Footer Hosting
+      - name: Download Signed Android APK for Footer
         uses: actions/download-artifact@v4
         with:
           name: desa-cibinuang-android-apk
@@ -147,7 +176,6 @@ jobs:
       - name: Build Production Flutter Web
         env:
           PROD_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
-          FIREBASE_PROJECT: ${{ vars.FIREBASE_PROJECT_ID || secrets.FIREBASE_PROJECT_ID }}
         run: |
           flutter pub get
           APK_HTTPS_URL="https://github.com/${{ github.repository }}/releases/download/v1.0.0-latest/Desa-Cibinuang-v1.0.0.apk"
@@ -161,10 +189,9 @@ jobs:
           fi
           mkdir -p build/web/downloads
           cp apk_dist/Desa-Cibinuang-v1.0.0.apk build/web/downloads/desa-cibinuang-release.apk
-          # SPA fallback for static hosts on page refresh
           cp build/web/index.html build/web/404.html
 
-      - name: Deploy to Firebase Hosting (if FIREBASE_SERVICE_ACCOUNT is configured)
+      - name: Deploy to Firebase Hosting Spark Plan (Rp0)
         if: env.FIREBASE_SA != '' && env.FIREBASE_PROJECT != ''
         env:
           FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
