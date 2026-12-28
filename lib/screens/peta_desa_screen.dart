@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../services/api_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/scroll_motion.dart';
 
 class PetaDesaScreen extends StatefulWidget {
   const PetaDesaScreen({super.key});
@@ -11,305 +15,411 @@ class PetaDesaScreen extends StatefulWidget {
 }
 
 class _PetaDesaScreenState extends State<PetaDesaScreen> {
-  // Variabel untuk jenis peta dan controller peta
   String _mapType = 'm';
   final MapController _mapController = MapController();
   double _currentZoom = 15.0;
+  Map<String, dynamic>? _profil;
+
+  static const LatLng _defaultLokasi = LatLng(-6.9978426, 108.4732955);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfilBoundaries();
+  }
+
+  Future<void> _loadProfilBoundaries() async {
+    try {
+      final data = await ApiService.fetchProfil();
+      if (!mounted) return;
+      setState(() => _profil = data);
+    } catch (_) {
+      // Tetap gunakan koordinat & batas resmi Desa Cibinuang bila offline
+    }
+  }
+
+  LatLng get _lokasiCibinuang {
+    final lat = (_profil?['latitude'] as num?)?.toDouble();
+    final lng = (_profil?['longitude'] as num?)?.toDouble();
+    if (lat != null && lng != null) {
+      return LatLng(lat, lng);
+    }
+    return _defaultLokasi;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final LatLng lokasiCibinuang = const LatLng(-6.9978426, 108.4732955);
-    String urlTemplate = 'https://mt1.google.com/vt/lyrs=$_mapType&x={x}&y={y}&z={z}';
+    final width = MediaQuery.of(context).size.width;
+    final isDesktop = width >= 920;
+    final centerPoint = _lokasiCibinuang;
+    final urlTemplate =
+        'https://mt1.google.com/vt/lyrs=$_mapType&x={x}&y={y}&z={z}';
 
-    return AppScaffold(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 900),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header Judul
-              const Center(
-                child: Column(
-                  children: [
-                    Text(
-                      'PETA & LOKASI DESA CIBINUANG',
-                      style: TextStyle(
-                        color: Colors.amberAccent,
-                        fontSize: 25,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    SizedBox(height: 6),
-                    Text(
-                      'Kecamatan Kuningan, Kabupaten Kuningan, Jawa Barat',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+    final mapViewport = Container(
+      width: double.infinity,
+      height: isDesktop ? 490 : 380,
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+        border: Border.all(color: AppTheme.borderSubtle, width: 1.5),
+        boxShadow: AppTheme.softShadow(),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+        child: Stack(
+          children: [
+            FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: centerPoint,
+                initialZoom: _currentZoom,
+                minZoom: 10.0,
+                maxZoom: 22.0,
+                interactionOptions: const InteractionOptions(
+                  flags: InteractiveFlag.all,
                 ),
+                onPositionChanged: (position, hasGesture) {
+                  if (position.zoom != null) {
+                    _currentZoom = position.zoom!;
+                  }
+                },
               ),
-              const SizedBox(height: 30),
-
-              // WADAH PETA INTERAKTIF DENGAN KONTROL ZOOM & JENIS PETA
-              Container(
-                width: double.infinity,
-                height: 420,
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.0),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.amber.withOpacity(0.0), width: 1.5),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.0),
-                      blurRadius: 15,
-                      spreadRadius: 2,
-                    ),
-                  ],
+              children: [
+                TileLayer(
+                  urlTemplate: urlTemplate,
+                  userAgentPackageName:
+                      'com.desacibinuang.desa_cibinuang_app',
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: Stack(
-                    children: [
-                      // PETA INTERAKTIF DENGAN INTERAKSI PENUH
-                      FlutterMap(
-                        mapController: _mapController,
-                        options: MapOptions(
-                          initialCenter: lokasiCibinuang,
-                          initialZoom: _currentZoom,
-                          minZoom: 10.0,
-                          maxZoom: 22.0,
-                          // Mengizinkan interaksi rotasi dan pergerakan penuh
-                          interactionOptions: const InteractionOptions(
-                            flags: InteractiveFlag.all,
-                          ),
-                          onPositionChanged: (position, hasGesture) {
-                            if (position.zoom != null) {
-                              _currentZoom = position.zoom!;
-                            }
-                          },
-                        ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: centerPoint,
+                      width: 196,
+                      height: 86,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          TileLayer(
-                            urlTemplate: urlTemplate,
-                            userAgentPackageName: 'com.example.desa_cibinuang_app',
-                          ),
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: lokasiCibinuang,
-                                width: 160,
-                                height: 70,
-                                child: Column(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black87.withOpacity(0.0),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: Colors.amber),
-                                      ),
-                                      child: const Text(
-                                        'Kantor Desa Cibinuang',
-                                        style: TextStyle(
-                                          color: Colors.amber,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    const Icon(
-                                      Icons.location_on,
-                                      color: Colors.redAccent,
-                                      size: 36,
-                                    ),
-                                  ],
-                                ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppTheme.forestGreen,
+                              borderRadius:
+                                  BorderRadius.circular(AppTheme.radiusSm),
+                              boxShadow: AppTheme.softShadow(opacity: 0.2),
+                            ),
+                            child: Text(
+                              'Kantor Desa Cibinuang',
+                              style: AppTheme.label(
+                                size: 10.5,
+                                color: AppTheme.white,
+                                letterSpacing: 0.2,
                               ),
-                            ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.location_on_rounded,
+                            color: AppTheme.statusDanger,
+                            size: 34,
                           ),
                         ],
                       ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
 
-                      // TOMBOL ZOOM-IN & ZOOM-OUT MANUAL (DI KIRI BAWAH PETA)
-                      Positioned(
-                        bottom: 16,
-                        left: 16,
-                        child: Column(
-                          children: [
-                            FloatingActionButton.small(
-                              heroTag: 'zoom_in',
-                              backgroundColor: Colors.black87.withOpacity(0.0),
-                              foregroundColor: Colors.amber,
-                              onPressed: () {
-                                setState(() {
-                                  _currentZoom = (_currentZoom + 1).clamp(10.0, 22.0);
-                                  _mapController.move(lokasiCibinuang, _currentZoom);
-                                });
-                              },
-                              child: const Icon(Icons.add),
-                            ),
-                            const SizedBox(height: 8),
-                            FloatingActionButton.small(
-                              heroTag: 'zoom_out',
-                              backgroundColor: Colors.black87.withOpacity(0.0),
-                              foregroundColor: Colors.amber,
-                              onPressed: () {
-                                setState(() {
-                                  _currentZoom = (_currentZoom - 1).clamp(10.0, 22.0);
-                                  _mapController.move(lokasiCibinuang, _currentZoom);
-                                });
-                              },
-                              child: const Icon(Icons.remove),
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // TOMBOL PEMILIH JENIS PETA (POJOK KANAN ATAS)
-                      Positioned(
-                        top: 14,
-                        right: 14,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.black87.withOpacity(0.0),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.amber, width: 1),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _buildMapTypeButton('Standar', 'm'),
-                              const SizedBox(width: 4),
-                              _buildMapTypeButton('Satelit', 's'),
-                              const SizedBox(width: 4),
-                              _buildMapTypeButton('Medan', 'p'),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      // BADGE INDIKATOR MAPS REALTIME (POJOK KIRI ATAS)
-                      Positioned(
-                        top: 14,
-                        left: 14,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.black87.withOpacity(0.0),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.amber.shade300, width: 1),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.map, color: Colors.amber, size: 14),
-                              SizedBox(width: 6),
-                              Text(
-                                'Google Maps Live 2026',
-                                style: TextStyle(
-                                  color: Colors.amberAccent,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+            // Pemilih Lapisan Peta (Pojok Kanan Atas)
+            Positioned(
+              top: 14,
+              right: 14,
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: AppTheme.white.withValues(alpha: 0.96),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  border: Border.all(color: AppTheme.borderSubtle),
+                  boxShadow: AppTheme.softShadow(opacity: 0.12),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildMapTypeButton('Peta Jalan', 'm'),
+                    const SizedBox(width: 4),
+                    _buildMapTypeButton('Satelit', 's'),
+                    const SizedBox(width: 4),
+                    _buildMapTypeButton('Topografi', 'p'),
+                  ],
                 ),
               ),
-              const SizedBox(height: 24),
+            ),
 
-              // INFORMASI BATAS WILAYAH & TOMBOL PETUNJUK ARAH GPS
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
+            // Kontrol Zoom & Pusatkan Balai Desa (Pojok Kiri Bawah)
+            Positioned(
+              bottom: 16,
+              left: 16,
+              child: Container(
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withOpacity(0.2)),
+                  color: AppTheme.white.withValues(alpha: 0.96),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  border: Border.all(color: AppTheme.borderSubtle),
+                  boxShadow: AppTheme.softShadow(opacity: 0.12),
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'Batas Wilayah Desa Cibinuang (Data Peta Digital):',
-                      style: TextStyle(
-                        color: Colors.amberAccent,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
+                    IconButton(
+                      tooltip: 'Perbesar Peta',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.add_rounded,
+                          color: AppTheme.forestGreen),
+                      onPressed: () {
+                        setState(() {
+                          _currentZoom =
+                              (_currentZoom + 1).clamp(10.0, 22.0);
+                          _mapController.move(centerPoint, _currentZoom);
+                        });
+                      },
                     ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '• Sebelah Utara : Kelurahan Kuningan\n'
-                      '• Sebelah Selatan : Desa Nangka\n'
-                      '• Sebelah Barat : Desa Windujanten\n'
-                      '• Sebelah Timur : Kelurahan Citangtu',
-                      style: TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.5),
+                    const Divider(height: 1),
+                    IconButton(
+                      tooltip: 'Perkecil Peta',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.remove_rounded,
+                          color: AppTheme.forestGreen),
+                      onPressed: () {
+                        setState(() {
+                          _currentZoom =
+                              (_currentZoom - 1).clamp(10.0, 22.0);
+                          _mapController.move(centerPoint, _currentZoom);
+                        });
+                      },
                     ),
-                    const Divider(height: 24, color: Colors.white24),
-                    Center(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.amber,
-                          foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Membuka rute petunjuk arah Google Maps GPS...'),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.directions, size: 18),
-                        label: const Text(
-                          'Buka Petunjuk Arah (Google Maps / GPS)',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                        ),
-                      ),
+                    const Divider(height: 1),
+                    IconButton(
+                      tooltip: 'Pusatkan ke Balai Desa',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.my_location_rounded,
+                          color: AppTheme.warmSandDark, size: 19),
+                      onPressed: () {
+                        setState(() {
+                          _currentZoom = 15.5;
+                          _mapController.move(centerPoint, _currentZoom);
+                        });
+                      },
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
+    );
+
+    final territoryPanel = Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Informasi Geospasial Wilayah',
+            style: AppTheme.eyebrow(
+              size: 12,
+              color: AppTheme.warmSandDark,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Batas Wilayah Desa Cibinuang',
+            style: AppTheme.heading(size: 19, color: AppTheme.forestGreen),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Kecamatan Kuningan, Kabupaten Kuningan, Provinsi Jawa Barat',
+            style: AppTheme.body(size: 13, color: AppTheme.inkSecondary),
+          ),
+          const SizedBox(height: 18),
+          _compassItem(
+            'Sebelah Utara',
+            _profil?['batas_utara']?.toString() ?? 'Kelurahan Kuningan',
+            Icons.north_rounded,
+          ),
+          const Divider(height: 20),
+          _compassItem(
+            'Sebelah Selatan',
+            _profil?['batas_selatan']?.toString() ?? 'Desa Nangka',
+            Icons.south_rounded,
+          ),
+          const Divider(height: 20),
+          _compassItem(
+            'Sebelah Barat',
+            _profil?['batas_barat']?.toString() ?? 'Desa Windujanten',
+            Icons.west_rounded,
+          ),
+          const Divider(height: 20),
+          _compassItem(
+            'Sebelah Timur',
+            _profil?['batas_timur']?.toString() ?? 'Kelurahan Citangtu',
+            Icons.east_rounded,
+          ),
+          const SizedBox(height: 20),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppTheme.sageGreen,
+              borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Titik Koordinat Balai Desa',
+                  style: AppTheme.label(
+                    size: 11,
+                    color: AppTheme.forestGreen,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                SelectableText(
+                  '${centerPoint.latitude.toStringAsFixed(7)}, ${centerPoint.longitude.toStringAsFixed(7)}',
+                  style: AppTheme.heading(
+                    size: 14.5,
+                    color: AppTheme.inkPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              style: AppTheme.primaryButtonStyle(),
+              onPressed: () {
+                _mapController.move(centerPoint, 16.5);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Peta dipusatkan ke Kantor Desa Cibinuang (${centerPoint.latitude.toStringAsFixed(5)}, ${centerPoint.longitude.toStringAsFixed(5)}).',
+                    ),
+                    backgroundColor: AppTheme.forestGreen,
+                  ),
+                );
+              },
+              icon: const Icon(Icons.directions_outlined, size: 18),
+              label: const Text('Fokuskan Lokasi Balai Desa'),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return AppScaffold(
+      currentRouteKey: 'peta',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const PageHeaderBanner(
+            category: 'Peta Digital & Batas Wilayah',
+            title: 'Peta & Lokasi Desa Cibinuang',
+            subtitle:
+                'Jelajahi peta jalan, citra satelit, dan topografi wilayah Desa Cibinuang beserta titik koordinat resmi Kantor Kepala Desa.',
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 42),
+            child: ContentContainer(
+              child: isDesktop
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 7,
+                          child: ScrollReveal(distance: 18, child: mapViewport),
+                        ),
+                        const SizedBox(width: 28),
+                        Expanded(
+                          flex: 4,
+                          child: ScrollReveal(
+                            delay: const Duration(milliseconds: 100),
+                            distance: 18,
+                            child: territoryPanel,
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        ScrollReveal(distance: 18, child: mapViewport),
+                        const SizedBox(height: 24),
+                        ScrollReveal(distance: 18, child: territoryPanel),
+                      ],
+                    ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  // Widget Bantuan Tombol Pemilih Jenis Peta
+  Widget _compassItem(String direction, String area, IconData icon) {
+    return Row(
+      children: [
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: AppTheme.cream,
+            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            border: Border.all(color: AppTheme.borderSubtle),
+          ),
+          child: Icon(icon, size: 17, color: AppTheme.forestGreen),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                direction,
+                style: AppTheme.body(size: 12, color: AppTheme.inkMuted),
+              ),
+              Text(
+                area,
+                style: AppTheme.heading(size: 14.5, color: AppTheme.inkPrimary),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildMapTypeButton(String label, String typeKey) {
-    bool isSelected = _mapType == typeKey;
+    final isSelected = _mapType == typeKey;
     return InkWell(
-      onTap: () {
-        setState(() {
-          _mapType = typeKey;
-        });
-      },
+      borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+      onTap: () => setState(() => _mapType = typeKey),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: isSelected ? Colors.amber : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
+          color: isSelected ? AppTheme.forestGreen : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppTheme.radiusSm),
         ),
         child: Text(
           label,
-          style: TextStyle(
-            color: isSelected ? Colors.black : Colors.amberAccent,
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
+          style: AppTheme.label(
+            size: 11.5,
+            color: isSelected ? AppTheme.white : AppTheme.inkPrimary,
+            letterSpacing: 0.2,
           ),
         ),
       ),

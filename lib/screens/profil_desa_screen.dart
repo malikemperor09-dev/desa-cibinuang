@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/scroll_motion.dart';
 
 class ProfilDesaScreen extends StatefulWidget {
   const ProfilDesaScreen({super.key});
@@ -44,201 +47,376 @@ class _ProfilDesaScreenState extends State<ProfilDesaScreen> {
   IconData _iconFromKey(String? key) {
     switch (key) {
       case 'people':
-        return Icons.people;
+        return Icons.groups_2_outlined;
       case 'landscape':
-        return Icons.landscape;
+        return Icons.terrain_outlined;
       case 'home':
-        return Icons.home;
+        return Icons.cottage_outlined;
       case 'local_library':
-        return Icons.local_library;
+        return Icons.insights_rounded;
       case 'home_work':
-        return Icons.home_work;
+        return Icons.holiday_village_outlined;
       case 'nature_people':
-        return Icons.nature_people;
+        return Icons.account_tree_outlined;
       default:
-        return Icons.analytics;
+        return Icons.analytics_outlined;
     }
+  }
+
+  List<String> _parseMisiLines(String raw) {
+    return raw
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .map((line) => line.replaceFirst(RegExp(r'^\d+[\.\)]\s*'), ''))
+        .toList();
   }
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final isDesktop = width >= 920;
+
     return AppScaffold(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 900),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header Judul Halaman
-              const Center(
-                child: Column(
-                  children: [
-                    Text(
-                      'PROFIL DESA CIBINUANG',
-                      style: TextStyle(
-                        color: Colors.amberAccent,
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      'Mengenal lebih dekat sejarah, visi misi, dan statistik Desa Cibinuang',
-                      style: TextStyle(color: Colors.white70, fontSize: 14),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 30),
-
-              if (_isLoading)
-                const Center(
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 40),
-                    child: CircularProgressIndicator(color: Colors.amber),
-                  ),
-                )
-              else if (_errorMessage != null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.amber.withOpacity(0.4)),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(
-                        _errorMessage!,
-                        style: const TextStyle(color: Colors.white70),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.amber,
-                          foregroundColor: Colors.black,
-                        ),
-                        onPressed: _loadProfil,
-                        icon: const Icon(Icons.refresh, size: 16),
-                        label: const Text('Coba Lagi'),
-                      ),
-                    ],
-                  ),
-                )
-              else ...[
-                // 1. Kartu Sejarah Desa
-                _buildGlassCard(
-                  title: 'Sejarah Desa',
-                  content: _profil?['sejarah']?.toString() ?? '-',
-                ),
-                const SizedBox(height: 24),
-
-                // 2. Kartu Visi & Misi Desa
-                _buildGlassCard(
-                  title: 'Visi & Misi',
-                  content:
-                      'VISI:\n"${_profil?['visi']?.toString() ?? '-'}"\n\n'
-                      'MISI:\n${_profil?['misi']?.toString() ?? '-'}',
-                ),
-                const SizedBox(height: 30),
-
-                // 3. SEKSI STATISTIK DESA
-                const Text(
-                  'Statistik & Demografi Desa',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.amber,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 16,
-                  runSpacing: 16,
-                  children: ((_profil?['statistik'] as List?) ?? []).map((item) {
-                    final map = Map<String, dynamic>.from(item as Map);
-                    return _buildStatItem(
-                      _iconFromKey(map['icon']?.toString()),
-                      map['value']?.toString() ?? '-',
-                      map['label']?.toString() ?? '-',
-                    );
-                  }).toList(),
-                ),
-              ],
-            ],
+      currentRouteKey: 'profil',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const PageHeaderBanner(
+            category: 'Profil Wilayah & Identitas Desa',
+            title: 'Profil Desa Cibinuang',
+            subtitle:
+                'Mengenal akar sejarah, arah pembangunan, visi misi pemerintahan, dan potret demografi warga Desa Cibinuang, Kecamatan Kuningan.',
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 42),
+            child: ContentContainer(
+              child: _isLoading
+                  ? const LoadingStatePanel(label: 'Memuat profil desa...')
+                  : _errorMessage != null
+                      ? ApiErrorPanel(
+                          message: _errorMessage!,
+                          onRetry: _loadProfil,
+                        )
+                      : _buildProfilBody(context, isDesktop),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  // Helper Card Kaca Transparan untuk Sejarah & Visi Misi
-  Widget _buildGlassCard({required String title, required String content}) {
-    return Container(
-      width: double.infinity,
+  Widget _buildProfilBody(BuildContext context, bool isDesktop) {
+    final sejarah = _profil?['sejarah']?.toString() ?? '-';
+    final visi = _profil?['visi']?.toString() ?? '-';
+    final misiRaw = _profil?['misi']?.toString() ?? '';
+    final misiItems = _parseMisiLines(misiRaw);
+    final stats = ((_profil?['statistik'] as List?) ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+
+    final sejarahSection = Container(
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeading(
+            eyebrow: 'Asal Usul & Karakter Wilayah',
+            title: 'Sejarah Desa Cibinuang',
+          ),
+          const SizedBox(height: 18),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+            child: SizedBox(
+              height: 220,
+              width: double.infinity,
+              child: Image.network(
+                AppTheme.paddyFieldPhotoUrl,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  color: AppTheme.sageGreen,
+                  child: const Center(
+                    child: Icon(Icons.landscape_outlined,
+                        color: AppTheme.forestGreen, size: 42),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text(
+            sejarah,
+            style: AppTheme.body(
+              size: 15,
+              color: AppTheme.inkPrimary,
+              height: 1.8,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final identitySidebar = Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.15),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.25)),
+        color: AppTheme.sageGreen,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.sageBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            title,
-            style: const TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: Colors.amber,
+            'Identitas Administratif',
+            style: AppTheme.eyebrow(
+              size: 12,
+              color: AppTheme.forestGreen,
             ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            content,
-            style: const TextStyle(fontSize: 14, color: Colors.white, height: 1.5),
-          ),
+          const SizedBox(height: 14),
+          _factRow('Nama Desa', _profil?['nama_desa']?.toString() ?? 'Desa Cibinuang'),
+          const Divider(height: 20),
+          _factRow('Kecamatan', _profil?['kecamatan']?.toString() ?? 'Kecamatan Kuningan'),
+          const Divider(height: 20),
+          _factRow('Kabupaten', _profil?['kabupaten']?.toString() ?? 'Kabupaten Kuningan'),
+          const Divider(height: 20),
+          _factRow('Provinsi', _profil?['provinsi']?.toString() ?? 'Jawa Barat'),
+          const Divider(height: 20),
+          _factRow('Alamat Kantor', _profil?['alamat']?.toString() ?? 'Balai Desa Cibinuang'),
+          const Divider(height: 20),
+          _factRow('Kontak Resmi',
+              '${_profil?['telepon'] ?? '(0232) 123456'}\n${_profil?['email'] ?? 'pemdes@cibinuang.desa.id'}'),
         ],
       ),
     );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Baris 1: Sejarah Editorial + Sidebar Identitas Administratif
+        if (isDesktop)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 7,
+                child: ScrollReveal(distance: 18, child: sejarahSection),
+              ),
+              const SizedBox(width: 28),
+              Expanded(
+                flex: 4,
+                child: ScrollReveal(
+                  delay: const Duration(milliseconds: 100),
+                  distance: 18,
+                  child: identitySidebar,
+                ),
+              ),
+            ],
+          )
+        else ...[
+          ScrollReveal(distance: 18, child: sejarahSection),
+          const SizedBox(height: 24),
+          ScrollReveal(distance: 18, child: identitySidebar),
+        ],
+
+        const SizedBox(height: 36),
+
+        // Baris 2: Kutipan Visi + Daftar Misi Bernomor
+        ScrollReveal(
+          distance: 20,
+          child: Container(
+            padding: EdgeInsets.all(isDesktop ? 32 : 22),
+            decoration: BoxDecoration(
+              color: AppTheme.forestGreen,
+              borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Visi Pemerintah Desa Cibinuang',
+                  style: AppTheme.eyebrow(
+                    size: 12,
+                    color: AppTheme.warmSand,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '“$visi”',
+                  style: AppTheme.heading(
+                    size: isDesktop ? 23 : 19.5,
+                    color: AppTheme.white,
+                    height: 1.42,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 22),
+                  child: Divider(color: AppTheme.pineMuted, height: 1),
+                ),
+                Text(
+                  'Misi Pembangunan & Pelayanan',
+                  style: AppTheme.eyebrow(
+                    size: 12,
+                    color: AppTheme.warmSand,
+                  ),
+                ),
+              const SizedBox(height: 16),
+              if (misiItems.isEmpty)
+                Text(
+                  misiRaw.isEmpty ? '-' : misiRaw,
+                  style: AppTheme.body(color: AppTheme.sageGreen),
+                )
+              else
+                ...List.generate(misiItems.length, (index) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: 26,
+                          height: 26,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: AppTheme.warmSand,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusSm),
+                          ),
+                          child: Text(
+                            '${index + 1}',
+                            style: AppTheme.label(
+                              size: 12,
+                              color: AppTheme.deepForest,
+                              weight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              misiItems[index],
+                              style: AppTheme.body(
+                                size: 14.5,
+                                color: AppTheme.cream,
+                                height: 1.55,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 40),
+
+        // Baris 3: Statistik & Demografi Desa
+        const SectionHeading(
+          eyebrow: 'Data Pokok Wilayah',
+          title: 'Statistik & Demografi Desa',
+          subtitle:
+              'Ringkasan data kependudukan, kewilayahan, dan kelembagaan rukun warga Desa Cibinuang.',
+        ),
+        const SizedBox(height: 22),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final w = constraints.maxWidth;
+            final cols = w >= 900 ? 3 : (w >= 540 ? 2 : 1);
+            final itemW = (w - ((cols - 1) * 16)) / cols;
+
+            return Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: stats.map((map) {
+                return Container(
+                  width: itemW,
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: AppTheme.white,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                    border: Border.all(color: AppTheme.borderSubtle),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: AppTheme.sageGreen,
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusMd),
+                        ),
+                        child: Icon(
+                          _iconFromKey(map['icon']?.toString()),
+                          color: AppTheme.forestGreen,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              map['value']?.toString() ?? '-',
+                              style: AppTheme.heading(
+                                size: 20,
+                                color: AppTheme.forestGreen,
+                                weight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              map['label']?.toString() ?? '-',
+                              style: AppTheme.body(
+                                size: 13,
+                                color: AppTheme.inkSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            );
+          },
+        ),
+      ],
+    );
   }
 
-  // Helper Kartu Item Statistik Desa
-  Widget _buildStatItem(IconData icon, String value, String label) {
-    return Container(
-      width: 200,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.15),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withOpacity(0.25)),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, color: Colors.amber, size: 32),
-          const SizedBox(height: 10),
-          Text(
-            value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-            textAlign: TextAlign.center,
+  Widget _factRow(String label, String value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: AppTheme.body(size: 12, color: AppTheme.inkMuted),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: AppTheme.heading(
+            size: 14,
+            color: AppTheme.inkPrimary,
+            weight: FontWeight.w700,
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

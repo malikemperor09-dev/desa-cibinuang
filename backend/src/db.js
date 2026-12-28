@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const config = require('./config');
 
@@ -11,6 +12,139 @@ function ensureDir(dirPath) {
   if (!fs.existsSync(dirPath)) {
     fs.mkdirSync(dirPath, { recursive: true });
   }
+}
+
+function getColumnNames(db, tableName) {
+  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  return new Set(rows.map((r) => r.name));
+}
+
+function addColumnIfMissing(db, tableName, columnName, columnDefSql) {
+  const cols = getColumnNames(db, tableName);
+  if (!cols.has(columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDefSql}`);
+  }
+}
+
+function generateSecurePin(digits = 6) {
+  const max = 10 ** digits;
+  const min = 10 ** (digits - 1);
+  return String(crypto.randomInt(min, max));
+}
+
+function generateSecureReferenceCode(prefix) {
+  const year = new Date().getFullYear();
+  const token = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `CBN-${prefix}-${year}-${token}`;
+}
+
+function runMigrations(db) {
+  // 1. Safe migration for `pemerintahan` (photo, short description, contact, active toggle, updated_at)
+  addColumnIfMissing(db, 'pemerintahan', 'deskripsi', "TEXT DEFAULT ''");
+  addColumnIfMissing(db, 'pemerintahan', 'kontak', "TEXT DEFAULT ''");
+  addColumnIfMissing(db, 'pemerintahan', 'aktif', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing(
+    db,
+    'pemerintahan',
+    'updated_at',
+    "TEXT DEFAULT ''"
+  );
+
+  // 2. Safe migration for `absensi` to support QR Code sessions & work-hour lateness tracking
+  //    while preserving legacy GPS + selfie records untouched.
+  addColumnIfMissing(db, 'absensi', 'metode', "TEXT NOT NULL DEFAULT 'GPS'");
+  addColumnIfMissing(db, 'absensi', 'qr_session_id', 'INTEGER');
+  addColumnIfMissing(db, 'absensi', 'tanggal', 'TEXT');
+  addColumnIfMissing(db, 'absensi', 'status_kehadiran', "TEXT NOT NULL DEFAULT 'Hadir'");
+  addColumnIfMissing(db, 'absensi', 'terlambat_menit', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Backfill `tanggal` on existing attendance rows where null
+  db.exec(`
+    UPDATE absensi
+    SET tanggal = substr(waktu_absen, 1, 10)
+    WHERE tanggal IS NULL OR tanggal = '';
+  `);
+
+  // 3. Safe migration for `pengajuan_surat` & `pengaduan` privacy-by-design tracking PIN & status history
+  addColumnIfMissing(db, 'pengajuan_surat', 'pin_lacak', 'TEXT');
+  addColumnIfMissing(db, 'pengajuan_surat', 'riwayat_json', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(db, 'pengaduan', 'pin_lacak', 'TEXT');
+  addColumnIfMissing(db, 'pengaduan', 'riwayat_json', "TEXT NOT NULL DEFAULT '[]'");
+
+  // Backfill tracking PIN & initial history for pre-existing records without losing data
+  const oldSurat = db
+    .prepare("SELECT id, status, created_at FROM pengajuan_surat WHERE pin_lacak IS NULL OR pin_lacak = ''")
+    .all();
+  const updateSuratBackfill = db.prepare(
+    'UPDATE pengajuan_surat SET pin_lacak = ?, riwayat_json = ? WHERE id = ?'
+  );
+  for (const row of oldSurat) {
+    const history = JSON.stringify([
+      {
+        status: row.status || 'Proses',
+        waktu: row.created_at,
+        keterangan: 'Permohonan tercatat di sistem Desa Cibinuang.',
+      },
+    ]);
+    updateSuratBackfill.run(generateSecurePin(6), history, row.id);
+  }
+
+  const oldPengaduan = db
+    .prepare("SELECT id, status, created_at FROM pengaduan WHERE pin_lacak IS NULL OR pin_lacak = ''")
+    .all();
+  const updatePengaduanBackfill = db.prepare(
+    'UPDATE pengaduan SET pin_lacak = ?, riwayat_json = ? WHERE id = ?'
+  );
+  for (const row of oldPengaduan) {
+    const history = JSON.stringify([
+      {
+        status: row.status || 'Diproses',
+        waktu: row.created_at,
+        keterangan: 'Laporan pengaduan diterima sistem Desa Cibinuang.',
+      },
+    ]);
+    updatePengaduanBackfill.run(generateSecurePin(6), history, row.id);
+  }
+
+  // 4. New tables for QR Code Attendance Sessions & Admin Managed Attendance Status (Izin/Cuti/Dinas Luar/Sakit)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS qr_absensi_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_code TEXT NOT NULL UNIQUE,
+      session_secret TEXT NOT NULL,
+      judul_sesi TEXT NOT NULL DEFAULT 'Presensi Harian Perangkat Desa',
+      jenis TEXT NOT NULL DEFAULT 'MASUK' CHECK (jenis IN ('MASUK', 'PULANG')),
+      tanggal TEXT NOT NULL,
+      jam_batas_tepat TEXT NOT NULL DEFAULT '08:00',
+      durasi_jam INTEGER NOT NULL DEFAULT 8 CHECK (durasi_jam >= 8 AND durasi_jam <= 12),
+      rotation_seconds INTEGER NOT NULL DEFAULT 60,
+      created_by INTEGER NOT NULL,
+      starts_at_epoch INTEGER NOT NULL,
+      expires_at_epoch INTEGER NOT NULL,
+      ended_at_epoch INTEGER,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      ended_at TEXT,
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS absensi_status_harian (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      tanggal TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('Hadir', 'Terlambat', 'Izin', 'Sakit', 'Cuti', 'Dinas Luar', 'Libur', 'Belum Hadir')),
+      keterangan TEXT DEFAULT '',
+      updated_by INTEGER,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(user_id, tanggal),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_qr_session_active ON qr_absensi_sessions(is_active, expires_at_epoch);
+    CREATE INDEX IF NOT EXISTS idx_absensi_qr_session ON absensi(qr_session_id, user_id);
+    CREATE INDEX IF NOT EXISTS idx_absensi_tanggal ON absensi(tanggal);
+    CREATE INDEX IF NOT EXISTS idx_status_harian_tgl ON absensi_status_harian(tanggal, user_id);
+  `);
 }
 
 function initSchema(db) {
@@ -60,7 +194,11 @@ function initSchema(db) {
       level TEXT NOT NULL DEFAULT 'sub' CHECK (level IN ('top', 'mid', 'sub')),
       urutan INTEGER NOT NULL DEFAULT 0,
       foto_url TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      deskripsi TEXT DEFAULT '',
+      kontak TEXT DEFAULT '',
+      aktif INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
     CREATE TABLE IF NOT EXISTS lembaga (
@@ -113,6 +251,8 @@ function initSchema(db) {
       status TEXT NOT NULL DEFAULT 'Menunggu'
         CHECK (status IN ('Menunggu', 'Proses', 'Siap', 'Selesai', 'Ditolak')),
       catatan_admin TEXT,
+      pin_lacak TEXT,
+      riwayat_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
@@ -128,6 +268,8 @@ function initSchema(db) {
       status TEXT NOT NULL DEFAULT 'Menunggu'
         CHECK (status IN ('Menunggu', 'Diproses', 'Ditindaklanjuti', 'Selesai', 'Ditolak')),
       tanggapan_admin TEXT,
+      pin_lacak TEXT,
+      riwayat_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
@@ -136,12 +278,17 @@ function initSchema(db) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
       jenis TEXT NOT NULL CHECK (jenis IN ('MASUK', 'PULANG')),
-      latitude REAL NOT NULL,
-      longitude REAL NOT NULL,
-      jarak_meter REAL NOT NULL,
+      latitude REAL NOT NULL DEFAULT 0,
+      longitude REAL NOT NULL DEFAULT 0,
+      jarak_meter REAL NOT NULL DEFAULT 0,
       lokasi_valid INTEGER NOT NULL DEFAULT 0,
       foto_url TEXT,
       catatan TEXT,
+      metode TEXT NOT NULL DEFAULT 'GPS',
+      qr_session_id INTEGER,
+      tanggal TEXT,
+      status_kehadiran TEXT NOT NULL DEFAULT 'Hadir',
+      terlambat_menit INTEGER NOT NULL DEFAULT 0,
       waktu_absen TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
@@ -153,6 +300,8 @@ function initSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_absensi_user ON absensi(user_id);
     CREATE INDEX IF NOT EXISTS idx_berita_pub ON berita(is_published);
   `);
+
+  runMigrations(db);
 }
 
 function getDb() {
@@ -172,4 +321,11 @@ function closeDb() {
   }
 }
 
-module.exports = { getDb, closeDb, initSchema };
+module.exports = {
+  getDb,
+  closeDb,
+  initSchema,
+  runMigrations,
+  generateSecurePin,
+  generateSecureReferenceCode,
+};

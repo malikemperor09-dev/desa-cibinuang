@@ -5,30 +5,43 @@ const { hashPassword } = require('./auth');
 const config = require('./config');
 
 function seedDatabase(db = getDb()) {
-  // 1. Users (akun demo perangkat & admin desa)
-  const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-  if (userCount === 0) {
-    const insertUser = db.prepare(`
-      INSERT INTO users (username, nipd, password_hash, full_name, jabatan, role)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    insertUser.run(
-      'perangkat',
-      '198504122010011001',
-      hashPassword('123456'),
-      'Asep Hendra, S.IP',
-      'Sekretaris Desa Cibinuang',
-      'perangkat'
-    );
-    insertUser.run(
-      'admin',
-      '197608202005011002',
-      hashPassword('admin123'),
-      'Drs. H. Mulyadi',
-      'Kepala Desa Cibinuang',
-      'admin'
-    );
-  }
+  // 1. Users (akun perangkat & admin desa — idempotent berdasarkan username)
+  const insertUser = db.prepare(`
+    INSERT OR IGNORE INTO users (username, nipd, password_hash, full_name, jabatan, role)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  insertUser.run(
+    'perangkat',
+    '198504122010011001',
+    hashPassword('123456'),
+    'Asep Hendra, S.IP',
+    'Sekretaris Desa Cibinuang',
+    'perangkat'
+  );
+  insertUser.run(
+    'admin',
+    '197608202005011002',
+    hashPassword('admin123'),
+    'Drs. H. Mulyadi',
+    'Kepala Desa Cibinuang',
+    'admin'
+  );
+  insertUser.run(
+    'kaur_keuangan',
+    '199002142015012003',
+    hashPassword('123456'),
+    'Siti Rohmah, A.Md',
+    'Kaur Keuangan',
+    'perangkat'
+  );
+  insertUser.run(
+    'kasi_pelayanan',
+    '199207182017012004',
+    hashPassword('123456'),
+    'Dewi Lestari',
+    'Kasi Kesejahteraan & Pelayanan',
+    'perangkat'
+  );
 
   // 2. Profil Desa
   const profilExists = db.prepare('SELECT id FROM profil_desa WHERE id = 1').get();
@@ -78,14 +91,57 @@ function seedDatabase(db = getDb()) {
   const pemCount = db.prepare('SELECT COUNT(*) AS c FROM pemerintahan').get().c;
   if (pemCount === 0) {
     const insertPem = db.prepare(`
-      INSERT INTO pemerintahan (nama, jabatan, level, urutan) VALUES (?, ?, ?, ?)
+      INSERT INTO pemerintahan (nama, jabatan, level, urutan, deskripsi, kontak, aktif)
+      VALUES (?, ?, ?, ?, ?, ?, 1)
     `);
-    insertPem.run('Drs. H. Mulyadi', 'Kepala Desa Cibinuang', 'top', 1);
-    insertPem.run('Asep Hendra, S.IP', 'Sekretaris Desa', 'mid', 2);
-    insertPem.run('Siti Rohmah, A.Md', 'Kaur Keuangan', 'sub', 3);
-    insertPem.run('Budi Santoso', 'Kaur Perencanaan & Umum', 'sub', 4);
-    insertPem.run('Ahmad Fauzi', 'Kasi Pemerintahan', 'sub', 5);
-    insertPem.run('Dewi Lestari', 'Kasi Kesejahteraan & Pelayanan', 'sub', 6);
+    insertPem.run(
+      'Drs. H. Mulyadi',
+      'Kepala Desa Cibinuang',
+      'top',
+      1,
+      'Penanggung jawab utama penyelenggaraan pemerintahan, pembangunan, dan pemberdayaan masyarakat Desa Cibinuang.',
+      '(0232) 123456'
+    );
+    insertPem.run(
+      'Asep Hendra, S.IP',
+      'Sekretaris Desa',
+      'mid',
+      2,
+      'Koordinator kesekretariatan, tata naskah dinas, perencanaan anggaran, dan administrasi pemerintahan desa.',
+      'pemdes@cibinuang.desa.id'
+    );
+    insertPem.run(
+      'Siti Rohmah, A.Md',
+      'Kaur Keuangan',
+      'sub',
+      3,
+      'Pengelola penatausahaan keuangan desa dan pelaporan APBDes secara transparan.',
+      ''
+    );
+    insertPem.run(
+      'Budi Santoso',
+      'Kaur Perencanaan & Umum',
+      'sub',
+      4,
+      'Pelaksana urusan tata usaha, arsip, inventaris aset desa, dan penyusunan rencana kerja desa.',
+      ''
+    );
+    insertPem.run(
+      'Ahmad Fauzi',
+      'Kasi Pemerintahan',
+      'sub',
+      5,
+      'Pelaksana manajemen tata praja pemerintahan, administrasi kependudukan, dan ketertiban wilayah.',
+      ''
+    );
+    insertPem.run(
+      'Dewi Lestari',
+      'Kasi Kesejahteraan & Pelayanan',
+      'sub',
+      6,
+      'Pelaksana pelayanan surat masyarakat, pemberdayaan sosial, keagamaan, dan kesejahteraan warga.',
+      ''
+    );
   }
 
   // 4. Lembaga Desa

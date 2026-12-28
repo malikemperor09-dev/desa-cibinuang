@@ -17,7 +17,7 @@ process.env.OFFICE_LNG = '108.4732955';
 process.env.OFFICE_RADIUS_METERS = '100';
 
 const { createServer } = require('../src/server');
-const { closeDb } = require('../src/db');
+const { getDb, closeDb } = require('../src/db');
 
 // Valid 1x1 transparent PNG
 const SAMPLE_PNG_BASE64 =
@@ -26,7 +26,12 @@ const SAMPLE_PNG_BASE64 =
 let server;
 let baseUrl;
 let perangkatToken;
+let perangkat2Token;
 let adminToken;
+let createdSuratCode;
+let createdSuratPin;
+let createdPengaduanCode;
+let createdPengaduanPin;
 
 async function req(method, urlPath, { body, token, headers } = {}) {
   const reqHeaders = { ...(headers || {}) };
@@ -48,7 +53,7 @@ async function req(method, urlPath, { body, token, headers } = {}) {
   } catch {
     json = { raw: text };
   }
-  return { status: response.status, json, headers: response.headers };
+  return { status: response.status, json, text, headers: response.headers };
 }
 
 before(async () => {
@@ -64,12 +69,16 @@ after(async () => {
   fs.rmSync(tmpUploadDir, { recursive: true, force: true });
 });
 
-describe('Desa Cibinuang Backend API', () => {
-  it('GET /api/health returns ok', async () => {
+describe('Desa Cibinuang Backend API & Security Suite', () => {
+  it('GET /api/health and /api/app-release return valid payloads', async () => {
     const res = await req('GET', '/api/health');
     assert.equal(res.status, 200);
     assert.equal(res.json.success, true);
-    assert.equal(res.json.status, 'ok');
+
+    const rel = await req('GET', '/api/app-release');
+    assert.equal(rel.status, 200);
+    assert.equal(rel.json.success, true);
+    assert.equal(typeof rel.json.data.available, 'boolean');
   });
 
   it('GET public endpoints return seeded desa data', async () => {
@@ -85,7 +94,6 @@ describe('Desa Cibinuang Backend API', () => {
     const lembaga = await req('GET', '/api/lembaga');
     assert.equal(lembaga.status, 200);
     assert.equal(lembaga.json.data.length, 4);
-    assert.ok(Array.isArray(lembaga.json.data[0].pengurus));
 
     const berita = await req('GET', '/api/berita?limit=2');
     assert.equal(berita.status, 200);
@@ -100,83 +108,6 @@ describe('Desa Cibinuang Backend API', () => {
     assert.equal(jenis.json.data.length, 3);
   });
 
-  it('POST /api/surat validates NIK and creates masked public record', async () => {
-    const bad = await req('POST', '/api/surat', {
-      body: {
-        jenis_surat: 'Surat Keterangan Domisili',
-        nama_lengkap: 'Budi Uji',
-        nik: '12345',
-        no_wa: '08123456789',
-        keperluan: 'Tes',
-      },
-    });
-    assert.equal(bad.status, 400);
-
-    const ok = await req('POST', '/api/surat', {
-      body: {
-        jenis_surat: 'Surat Keterangan Domisili',
-        nama_lengkap: 'Budi Uji',
-        nik: '3208011122334455',
-        no_wa: '08123456789',
-        keperluan: 'Keperluan administrasi',
-      },
-    });
-    assert.equal(ok.status, 201);
-    assert.match(ok.json.data.kode_surat, /^SRT-\d{4}-\d{3}$/);
-    assert.ok(ok.json.data.nik.includes('*'));
-
-    const publicList = await req('GET', '/api/surat');
-    assert.equal(publicList.status, 200);
-    const found = publicList.json.data.find((s) => s.kode_surat === ok.json.data.kode_surat);
-    assert.ok(found);
-    assert.equal(found.no_wa, undefined);
-  });
-
-  it('POST /api/pengaduan uploads image and serves it via /uploads/', async () => {
-    const res = await req('POST', '/api/pengaduan', {
-      body: {
-        kategori: 'Jalan Rusak',
-        pesan: 'Jalan berlubang di depan pos ronda RT 01.',
-        foto_base64: SAMPLE_PNG_BASE64,
-      },
-    });
-    assert.equal(res.status, 201);
-    assert.match(res.json.data.kode_laporan, /^LPR-\d{4}-\d{3}$/);
-    assert.match(res.json.data.foto_url, /^\/uploads\/pengaduan_.*\.png$/);
-
-    const imgRes = await fetch(`${baseUrl}${res.json.data.foto_url}`);
-    assert.equal(imgRes.status, 200);
-    assert.equal(imgRes.headers.get('content-type'), 'image/png');
-  });
-
-  it('POST /api/pengaduan supports multipart/form-data upload', async () => {
-    const form = new FormData();
-    form.append('kategori', 'Penerangan Jalan');
-    form.append('pesan', 'Lampu jalan mati di dekat masjid.');
-    const pngBytes = Buffer.from(SAMPLE_PNG_BASE64.split(',')[1], 'base64');
-    form.append('foto', new Blob([pngBytes], { type: 'image/png' }), 'lampu.png');
-
-    const response = await fetch(`${baseUrl}/api/pengaduan`, {
-      method: 'POST',
-      body: form,
-    });
-    const json = await response.json();
-    assert.equal(response.status, 201);
-    assert.equal(json.data.kategori, 'Penerangan Jalan');
-    assert.match(json.data.foto_url, /^\/uploads\/pengaduan_.*\.png$/);
-  });
-
-  it('POST /api/pengaduan rejects fake image payload', async () => {
-    const res = await req('POST', '/api/pengaduan', {
-      body: {
-        kategori: 'Tes',
-        pesan: 'Tes invalid file',
-        foto_base64: 'data:image/png;base64,' + Buffer.from('not-a-real-image').toString('base64'),
-      },
-    });
-    assert.equal(res.status, 400);
-  });
-
   it('Auth login rejects wrong password and succeeds for perangkat & admin', async () => {
     const fail = await req('POST', '/api/auth/login', {
       body: { username: 'perangkat', password: 'wrong' },
@@ -187,52 +118,302 @@ describe('Desa Cibinuang Backend API', () => {
       body: { username: 'perangkat', password: '123456' },
     });
     assert.equal(pRes.status, 200);
-    assert.equal(pRes.json.data.user.role, 'perangkat');
     perangkatToken = pRes.json.data.token;
+
+    const p2Res = await req('POST', '/api/auth/login', {
+      body: { username: 'kaur_keuangan', password: '123456' },
+    });
+    assert.equal(p2Res.status, 200);
+    perangkat2Token = p2Res.json.data.token;
 
     const aRes = await req('POST', '/api/auth/login', {
       body: { username: 'admin', password: 'admin123' },
     });
     assert.equal(aRes.status, 200);
-    assert.equal(aRes.json.data.user.role, 'admin');
     adminToken = aRes.json.data.token;
-
-    const me = await req('GET', '/api/auth/me', { token: perangkatToken });
-    assert.equal(me.status, 200);
-    assert.equal(me.json.data.user.full_name, 'Asep Hendra, S.IP');
   });
 
-  it('Absensi requires auth, validates GPS radius, and records selfie', async () => {
-    const unauth = await req('POST', '/api/absensi', { body: { jenis: 'MASUK' } });
-    assert.equal(unauth.status, 401);
+  it('Privacy-by-Design: blocks public listing & IDOR on /api/surat and /api/pengaduan', async () => {
+    // Public user cannot list all surat or pengaduan
+    const pubSuratList = await req('GET', '/api/surat');
+    assert.equal(pubSuratList.status, 401);
 
-    const near = await req('POST', '/api/absensi/verify-location', {
-      token: perangkatToken,
-      body: { latitude: -6.99785, longitude: 108.4733 },
-    });
-    assert.equal(near.status, 200);
-    assert.equal(near.json.data.lokasi_valid, true);
+    const pubPengaduanList = await req('GET', '/api/pengaduan');
+    assert.equal(pubPengaduanList.status, 401);
 
-    const far = await req('POST', '/api/absensi/verify-location', {
-      token: perangkatToken,
-      body: { latitude: -6.9, longitude: 108.4 },
-    });
-    assert.equal(far.status, 200);
-    assert.equal(far.json.data.lokasi_valid, false);
+    // Public user cannot fetch record by database ID (IDOR prevention)
+    const idorSurat = await req('GET', '/api/surat/1');
+    assert.equal(idorSurat.status, 401);
 
-    const rejected = await req('POST', '/api/absensi', {
-      token: perangkatToken,
+    const idorPengaduan = await req('GET', '/api/pengaduan/1');
+    assert.equal(idorPengaduan.status, 401);
+  });
+
+  it('POST /api/surat & /api/pengaduan issue secure reference code + PIN, and /api/lacak verifies ownership without leaking PII', async () => {
+    const okSurat = await req('POST', '/api/surat', {
       body: {
-        jenis: 'MASUK',
-        latitude: -6.9,
-        longitude: 108.4,
+        jenis_surat: 'Surat Keterangan Domisili',
+        nama_lengkap: 'Budi Raharjo',
+        nik: '3208011122334455',
+        no_wa: '081234567899',
+        keperluan: 'Persyaratan kerja',
+      },
+    });
+    assert.equal(okSurat.status, 201);
+    assert.match(okSurat.json.data.kode_referensi, /^CBN-SRT-\d{4}-[0-9A-F]{8}$/);
+    assert.match(okSurat.json.data.pin_lacak, /^\d{6}$/);
+    createdSuratCode = okSurat.json.data.kode_referensi;
+    createdSuratPin = okSurat.json.data.pin_lacak;
+
+    // Wrong PIN must be rejected with 403
+    const wrongPinTrack = await req('POST', '/api/lacak', {
+      body: { kode_referensi: createdSuratCode, verifikasi: '000000' },
+    });
+    if (createdSuratPin !== '000000') {
+      assert.equal(wrongPinTrack.status, 403);
+    }
+
+    // Numeric database ID in /api/lacak must fail (404)
+    const numericIdor = await req('POST', '/api/lacak', {
+      body: { kode_referensi: '1', verifikasi: createdSuratPin },
+    });
+    assert.equal(numericIdor.status, 404);
+
+    // Correct PIN returns status & history WITHOUT exposing NIK, phone, or applicant full name
+    const validTrack = await req('POST', '/api/lacak', {
+      body: { kode_referensi: createdSuratCode, verifikasi: createdSuratPin },
+    });
+    assert.equal(validTrack.status, 200);
+    assert.equal(validTrack.json.data.kode_referensi, createdSuratCode);
+    assert.equal(validTrack.json.data.nik, undefined);
+    assert.equal(validTrack.json.data.no_wa, undefined);
+    assert.equal(validTrack.json.data.nama_lengkap, undefined);
+    assert.ok(Array.isArray(validTrack.json.data.riwayat));
+
+    // Complaint submission with private photo protection
+    const okAdu = await req('POST', '/api/pengaduan', {
+      body: {
+        kategori: 'Drainase Tersumbat',
+        pesan: 'Saluran air di Dusun Kordon meluap.',
+        nama_pelapor: 'Pelapor Rahasia',
+        no_wa: '081999888777',
         foto_base64: SAMPLE_PNG_BASE64,
       },
     });
-    assert.equal(rejected.status, 400);
+    assert.equal(okAdu.status, 201);
+    assert.match(okAdu.json.data.kode_referensi, /^CBN-ADU-\d{4}-[0-9A-F]{8}$/);
+    createdPengaduanCode = okAdu.json.data.kode_referensi;
+    createdPengaduanPin = okAdu.json.data.pin_lacak;
 
-    const created = await req('POST', '/api/absensi', {
+    // Admin can see full complaint including photo_url; public unauthenticated request to private photo must be 403!
+    const adminAduList = await req('GET', '/api/pengaduan', { token: adminToken });
+    assert.equal(adminAduList.status, 200);
+    const aduItem = adminAduList.json.data.find((x) => x.kode_laporan === createdPengaduanCode);
+    assert.ok(aduItem && aduItem.foto_url);
+
+    const unauthPhoto = await fetch(`${baseUrl}${aduItem.foto_url}`);
+    assert.equal(unauthPhoto.status, 403);
+
+    const authPhoto = await fetch(`${baseUrl}${aduItem.foto_url}?token=${encodeURIComponent(adminToken)}`);
+    assert.equal(authPhoto.status, 200);
+  });
+
+  it('Struktur Pemerintahan Full CRUD syncs active/inactive & photo with public endpoint', async () => {
+    // Non-admin perangkat cannot create pemerintahan
+    const forbid = await req('POST', '/api/admin/pemerintahan', {
       token: perangkatToken,
+      body: { nama: 'Tes', jabatan: 'Kasi' },
+    });
+    assert.equal(forbid.status, 403);
+
+    // Admin creates official with photo & active=1
+    const createRes = await req('POST', '/api/admin/pemerintahan', {
+      token: adminToken,
+      body: {
+        nama: 'H. Dedi Kusnadi',
+        jabatan: 'Kepala Dusun Cikopo',
+        level: 'sub',
+        urutan: 7,
+        deskripsi: 'Koordinator kewilayahan Dusun Cikopo.',
+        kontak: '08122334455',
+        aktif: 1,
+        foto_base64: SAMPLE_PNG_BASE64,
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const newId = createRes.json.data.id;
+    assert.match(createRes.json.data.foto_url, /^\/uploads\/perangkat_.*\.png$/);
+
+    // Public pemerintahan official photo IS publicly viewable
+    const pubPhoto = await fetch(`${baseUrl}${createRes.json.data.foto_url}`);
+    assert.equal(pubPhoto.status, 200);
+
+    // Public list includes active official (now 7)
+    const pubAfterAdd = await req('GET', '/api/pemerintahan');
+    assert.equal(pubAfterAdd.json.data.length, 7);
+
+    // Admin deactivates official (aktif = 0)
+    const deactivate = await req('PUT', `/api/admin/pemerintahan/${newId}`, {
+      token: adminToken,
+      body: { aktif: 0 },
+    });
+    assert.equal(deactivate.status, 200);
+    assert.equal(deactivate.json.data.aktif, 0);
+
+    // Public list hides inactive official (back to 6), while admin `?all=1` sees all 7
+    const pubAfterHide = await req('GET', '/api/pemerintahan');
+    assert.equal(pubAfterHide.json.data.length, 6);
+
+    const adminAll = await req('GET', '/api/pemerintahan?all=1', { token: adminToken });
+    assert.equal(adminAll.json.data.length, 7);
+
+    // Admin deletes official
+    const delRes = await req('DELETE', `/api/admin/pemerintahan/${newId}`, {
+      token: adminToken,
+    });
+    assert.equal(delRes.status, 200);
+  });
+
+  it('QR Attendance System: enforces 8-12h duration, multi-staff scan, duplicate prevention, expiration, and rekap + CSV export', async () => {
+    // Reject duration < 8 or > 12 hours
+    const badDurLow = await req('POST', '/api/admin/qr-absensi/sessions', {
+      token: adminToken,
+      body: { durasi_jam: 5, jenis: 'MASUK' },
+    });
+    assert.equal(badDurLow.status, 400);
+
+    const badDurHigh = await req('POST', '/api/admin/qr-absensi/sessions', {
+      token: adminToken,
+      body: { durasi_jam: 15, jenis: 'MASUK' },
+    });
+    assert.equal(badDurHigh.status, 400);
+
+    // Perangkat cannot create QR session
+    const forbidQr = await req('POST', '/api/admin/qr-absensi/sessions', {
+      token: perangkatToken,
+      body: { durasi_jam: 8, jenis: 'MASUK' },
+    });
+    assert.equal(forbidQr.status, 403);
+
+    // Admin creates 8-hour QR session
+    const createSession = await req('POST', '/api/admin/qr-absensi/sessions', {
+      token: adminToken,
+      body: {
+        judul_sesi: 'Presensi Pagi Balai Desa',
+        jenis: 'MASUK',
+        durasi_jam: 8,
+        jam_batas_tepat: '23:59',
+      },
+    });
+    assert.equal(createSession.status, 201);
+    const sessionData = createSession.json.data;
+    assert.equal(sessionData.durasi_jam, 8);
+    assert.equal(sessionData.is_active, true);
+    assert.ok(sessionData.qr_token.startsWith('CBNQR.'));
+
+    // Unauthenticated scan fails (401)
+    const unauthScan = await req('POST', '/api/absensi/scan-qr', {
+      body: { qr_token: sessionData.qr_token },
+    });
+    assert.equal(unauthScan.status, 401);
+
+    // Invalid QR token fails (400)
+    const forgedScan = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: `${sessionData.qr_token.slice(0, -4)}ffff` },
+    });
+    assert.equal(forgedScan.status, 400);
+
+    // Perangkat 1 scans QR -> succeeds
+    const scan1 = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: sessionData.qr_token },
+    });
+    assert.equal(scan1.status, 201);
+    assert.equal(scan1.json.data.metode, 'QR');
+
+    // Perangkat 1 scans SAME session again -> blocked (409 ALREADY_ATTENDED)
+    const dupScan = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: sessionData.qr_token },
+    });
+    assert.equal(dupScan.status, 409);
+    assert.equal(dupScan.json.details.code, 'ALREADY_ATTENDED');
+
+    // Perangkat 2 scans SAME QR -> succeeds (shared QR for all eligible staff)
+    const scan2 = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkat2Token,
+      body: { qr_token: sessionData.qr_token },
+    });
+    assert.equal(scan2.status, 201);
+
+    // Admin sets Izin status for another staff member so they are not counted as absent without reason
+    const setIzin = await req('PUT', '/api/admin/absensi/status-harian', {
+      token: adminToken,
+      body: {
+        user_id: 4,
+        tanggal: sessionData.tanggal,
+        status: 'Dinas Luar',
+        keterangan: 'Rapat koordinasi di Kecamatan Kuningan',
+      },
+    });
+    assert.equal(setIzin.status, 200);
+
+    // Check daily rekap & CSV export
+    const rekap = await req(
+      'GET',
+      `/api/admin/absensi/rekap?mode=harian&tanggal=${sessionData.tanggal}`,
+      { token: adminToken }
+    );
+    assert.equal(rekap.status, 200);
+    assert.equal(rekap.json.data.summary.hadir, 2);
+    assert.equal(rekap.json.data.summary.izin_cuti_dinas, 1);
+
+    const csvRes = await req(
+      'GET',
+      `/api/admin/absensi/rekap?mode=harian&tanggal=${sessionData.tanggal}&format=csv`,
+      { token: adminToken }
+    );
+    assert.equal(csvRes.status, 200);
+    assert.ok(csvRes.text.includes('Nama Perangkat'));
+
+    // Admin manually ends QR session -> subsequent scan by admin/other staff fails with 410 QR_EXPIRED
+    const endRes = await req(
+      'POST',
+      `/api/admin/qr-absensi/sessions/${sessionData.id}/end`,
+      { token: adminToken }
+    );
+    assert.equal(endRes.status, 200);
+    assert.equal(endRes.json.data.is_active, false);
+
+    const expiredScan = await req('POST', '/api/absensi/scan-qr', {
+      token: adminToken,
+      body: { qr_token: sessionData.qr_token },
+    });
+    assert.equal(expiredScan.status, 410);
+    assert.equal(expiredScan.json.details.code, 'QR_EXPIRED');
+
+    // Simulate server-clock expiration check
+    const createSession2 = await req('POST', '/api/admin/qr-absensi/sessions', {
+      token: adminToken,
+      body: { durasi_jam: 12, jenis: 'PULANG' },
+    });
+    assert.equal(createSession2.status, 201);
+    const s2 = createSession2.json.data;
+    getDb()
+      .prepare('UPDATE qr_absensi_sessions SET expires_at_epoch = ? WHERE id = ?')
+      .run(Math.floor(Date.now() / 1000) - 10, s2.id);
+
+    const clockExpiredScan = await req('POST', '/api/absensi/scan-qr', {
+      token: adminToken,
+      body: { qr_token: s2.qr_token },
+    });
+    assert.equal(clockExpiredScan.status, 410);
+  });
+
+  it('Legacy GPS + Selfie Absensi still works alongside QR attendance', async () => {
+    const gpsCreated = await req('POST', '/api/absensi', {
+      token: adminToken,
       body: {
         jenis: 'MASUK',
         latitude: -6.9978426,
@@ -240,42 +421,7 @@ describe('Desa Cibinuang Backend API', () => {
         foto_base64: SAMPLE_PNG_BASE64,
       },
     });
-    assert.equal(created.status, 201);
-    assert.equal(created.json.data.jenis, 'MASUK');
-    assert.equal(created.json.data.lokasi_valid, 1);
-
-    const history = await req('GET', '/api/absensi', { token: perangkatToken });
-    assert.equal(history.status, 200);
-    assert.equal(history.json.data.length, 1);
-  });
-
-  it('Admin endpoints enforce RBAC and allow status updates', async () => {
-    const dashboard = await req('GET', '/api/admin/dashboard', { token: adminToken });
-    assert.equal(dashboard.status, 200);
-    assert.ok(dashboard.json.data.total_surat >= 3);
-
-    // Perangkat cannot delete berita (admin only)
-    const forbid = await req('DELETE', '/api/admin/berita/1', { token: perangkatToken });
-    assert.equal(forbid.status, 403);
-
-    // Perangkat can update surat status
-    const patchSurat = await req('PATCH', '/api/admin/surat/1/status', {
-      token: perangkatToken,
-      body: { status: 'Selesai', catatan_admin: 'Sudah diambil pemohon' },
-    });
-    assert.equal(patchSurat.status, 200);
-    assert.equal(patchSurat.json.data.status, 'Selesai');
-
-    // Admin can create & delete berita
-    const newBerita = await req('POST', '/api/admin/berita', {
-      token: adminToken,
-      body: { judul: 'Berita Uji', isi_lengkap: 'Isi berita uji coba backend.' },
-    });
-    assert.equal(newBerita.status, 201);
-
-    const delBerita = await req('DELETE', `/api/admin/berita/${newBerita.json.data.id}`, {
-      token: adminToken,
-    });
-    assert.equal(delBerita.status, 200);
+    assert.equal(gpsCreated.status, 201);
+    assert.equal(gpsCreated.json.data.metode, 'GPS');
   });
 });

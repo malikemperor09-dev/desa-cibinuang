@@ -1,8 +1,92 @@
 import 'package:flutter/material.dart';
+import '../screens/berita_screen.dart';
 import '../services/api_service.dart';
+import '../theme/app_theme.dart';
+import 'common_widgets.dart';
+import 'page_transitions.dart';
+import 'scroll_motion.dart';
 
+/// Seksi Berita Terbaru Beranda dengan komposisi editorial asimetris:
+/// 1 Berita Utama Sorotan (kiri) + Daftar Berita Ringkas tanpa pengulangan kartu seragam (kanan).
 class InfoSection extends StatefulWidget {
   const InfoSection({super.key});
+
+  static void showBeritaDetailDialog(
+    BuildContext context, {
+    required String judul,
+    required String tanggal,
+    required String isiLengkap,
+  }) {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 8),
+          contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 18),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppTheme.sageGreen,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.calendar_today_outlined,
+                        size: 12, color: AppTheme.forestGreen),
+                    const SizedBox(width: 6),
+                    Text(
+                      tanggal,
+                      style: AppTheme.label(
+                        size: 11.5,
+                        color: AppTheme.forestGreen,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                judul,
+                style: AppTheme.cardTitle(size: 20, color: AppTheme.inkPrimary),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 580),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Divider(height: 20),
+                  Text(
+                    isiLengkap,
+                    style: AppTheme.body(
+                      size: 14.8,
+                      color: AppTheme.inkPrimary,
+                      height: 1.75,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            ElevatedButton(
+              style: AppTheme.primaryButtonStyle(),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Tutup Warta'),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   @override
   State<InfoSection> createState() => _InfoSectionState();
@@ -25,7 +109,7 @@ class _InfoSectionState extends State<InfoSection> {
       _errorMessage = null;
     });
     try {
-      final data = await ApiService.fetchBerita(limit: 3);
+      final data = await ApiService.fetchBerita(limit: 4);
       if (!mounted) return;
       setState(() {
         _beritaList = data;
@@ -40,189 +124,309 @@ class _InfoSectionState extends State<InfoSection> {
     }
   }
 
-  void _showDetailBerita(
-      BuildContext context, String judul, String tanggal, String isiLengkap) {
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text(judul),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 500),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.calendar_today,
-                          size: 14, color: Colors.grey),
-                      const SizedBox(width: 6),
-                      Text(
-                        tanggal,
-                        style:
-                            const TextStyle(color: Colors.grey, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 20),
-                  Text(
-                    isiLengkap,
-                    style: const TextStyle(fontSize: 14, height: 1.6),
-                  ),
-                ],
-              ),
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final isDesktop = width >= 900;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ScrollReveal(
+          distance: 16,
+          child: SectionHeading(
+            eyebrow: 'Warta & Pengumuman Desa',
+            title: 'Kabar Terbaru Desa Cibinuang',
+            subtitle:
+                'Perkembangan kegiatan pemerintahan, penyaluran program warga, dan pembangunan infrastruktur terkini.',
+            trailing: OutlinedButton.icon(
+              style: AppTheme.secondaryOutlineStyle(),
+              onPressed: () {
+                Navigator.push(context, smoothPageRoute(const BeritaScreen()));
+              },
+              icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+              label: const Text('Semua Berita'),
             ),
           ),
-          actions: [
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1B5E20),
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Tutup Berita'),
-            ),
-          ],
-        );
-      },
+        ),
+        const SizedBox(height: 28),
+        if (_isLoading)
+          const LoadingStatePanel(label: 'Memuat kabar desa terbaru...')
+        else if (_errorMessage != null)
+          ApiErrorPanel(message: _errorMessage!, onRetry: _loadBerita)
+        else if (_beritaList.isEmpty)
+          const EmptyStatePanel(
+            icon: Icons.newspaper_outlined,
+            title: 'Belum ada berita terbaru',
+            subtitle:
+                'Pengumuman dan kabar kegiatan Pemerintah Desa Cibinuang akan ditampilkan di bagian ini.',
+          )
+        else
+          _buildEditorialLayout(context, isDesktop),
+      ],
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1000),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Berita & Pengumuman Terbaru',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: Colors.amber,
-              ),
-            ),
-            const SizedBox(height: 20),
-            if (_isLoading)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: CircularProgressIndicator(color: Colors.amber),
+  Widget _buildEditorialLayout(BuildContext context, bool isDesktop) {
+    final featured = _beritaList.first;
+    final secondary = _beritaList.skip(1).toList();
+
+    final featuredWidget = ScrollReveal(
+      direction: RevealDirection.up,
+      distance: 20,
+      child: _buildFeaturedArticle(context, featured),
+    );
+    final listWidget = secondary.isEmpty
+        ? const SizedBox.shrink()
+        : ScrollReveal(
+            delay: const Duration(milliseconds: 110),
+            direction:
+                isDesktop ? RevealDirection.right : RevealDirection.up,
+            distance: 18,
+            child: _buildSecondaryDigest(context, secondary),
+          );
+
+    if (!isDesktop || secondary.isEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          featuredWidget,
+          if (secondary.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            listWidget,
+          ],
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(flex: 6, child: featuredWidget),
+        const SizedBox(width: 28),
+        Expanded(flex: 5, child: listWidget),
+      ],
+    );
+  }
+
+  Widget _buildFeaturedArticle(
+    BuildContext context,
+    Map<String, dynamic> item,
+  ) {
+    final title = item['judul']?.toString() ?? '-';
+    final date = item['tanggal']?.toString() ?? '-';
+    final snippet = item['snippet']?.toString() ?? '';
+    final fullStory = item['isi_lengkap']?.toString() ?? '';
+
+    return Material(
+      color: AppTheme.white,
+      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        onTap: () => InfoSection.showBeritaDetailDialog(
+          context,
+          judul: title,
+          tanggal: date,
+          isiLengkap: fullStory,
+        ),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+            border: Border.all(color: AppTheme.borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(AppTheme.radiusMd),
                 ),
-              )
-            else if (_errorMessage != null)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.amber.withOpacity(0.4)),
-                ),
-                child: Column(
+                child: Stack(
                   children: [
-                    Text(
-                      _errorMessage!,
-                      style: const TextStyle(color: Colors.white70, fontSize: 13),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.amber,
-                        foregroundColor: Colors.black,
+                    SizedBox(
+                      height: 224,
+                      width: double.infinity,
+                      child: Image.network(
+                        AppTheme.communityPhotoUrl,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          color: AppTheme.forestGreen,
+                          child: const Center(
+                            child: Icon(
+                              Icons.landscape_outlined,
+                              color: AppTheme.warmSand,
+                              size: 44,
+                            ),
+                          ),
+                        ),
                       ),
-                      onPressed: _loadBerita,
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: const Text('Coba Lagi'),
+                    ),
+                    Positioned(
+                      left: 16,
+                      top: 16,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: AppTheme.forestGreen,
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusSm),
+                        ),
+                        child: Text(
+                          'Sorotan Utama',
+                          style: AppTheme.label(
+                            size: 11,
+                            color: AppTheme.warmSand,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              )
-            else if (_beritaList.isEmpty)
-              const Text(
-                'Belum ada berita terbaru.',
-                style: TextStyle(color: Colors.white70),
-              )
-            else
-              Wrap(
-                spacing: 20,
-                runSpacing: 20,
-                children: _beritaList.map((item) {
-                  return _buildBeritaGlassCard(
-                    context,
-                    title: item['judul']?.toString() ?? '-',
-                    date: item['tanggal']?.toString() ?? '-',
-                    snippet: item['snippet']?.toString() ?? '',
-                    fullStory: item['isi_lengkap']?.toString() ?? '',
-                  );
-                }).toList(),
               ),
-          ],
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.event_outlined,
+                            size: 14, color: AppTheme.inkMuted),
+                        const SizedBox(width: 6),
+                        Text(
+                          date,
+                          style: AppTheme.caption(
+                            size: 12.5,
+                            color: AppTheme.inkMuted,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      title,
+                      style: AppTheme.cardTitle(
+                        size: 20.5,
+                        color: AppTheme.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      snippet.isNotEmpty ? snippet : fullStory,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.body(
+                        size: 14.2,
+                        color: AppTheme.inkSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Baca berita lengkap',
+                          style: AppTheme.label(
+                            size: 13,
+                            color: AppTheme.forestGreen,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 16,
+                          color: AppTheme.forestGreen,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildBeritaGlassCard(
-    BuildContext context, {
-    required String title,
-    required String date,
-    required String snippet,
-    required String fullStory,
-  }) {
+  /// Daftar berita editorial bertingkat dengan garis pemisah (bukan tumpukan kartu seragam).
+  Widget _buildSecondaryDigest(
+    BuildContext context,
+    List<Map<String, dynamic>> items,
+  ) {
     return Container(
-      width: 300,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.15),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.25)),
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
       ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _showDetailBerita(context, title, date, fullStory),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Kabar Terkini Lainnya',
+            style: AppTheme.eyebrow(
+              size: 12,
+              color: AppTheme.warmSandDark,
+            ),
+          ),
+          const SizedBox(height: 10),
+          for (int i = 0; i < items.length; i++) ...[
+            if (i > 0) const Divider(height: 24),
+            _buildDigestRow(context, items[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDigestRow(BuildContext context, Map<String, dynamic> item) {
+    final title = item['judul']?.toString() ?? '-';
+    final date = item['tanggal']?.toString() ?? '-';
+    final snippet = item['snippet']?.toString() ?? '';
+    final fullStory = item['isi_lengkap']?.toString() ?? '';
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+      onTap: () => InfoSection.showBeritaDetailDialog(
+        context,
+        judul: title,
+        tanggal: date,
+        isiLengkap: fullStory,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               date,
-              style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
+              style: AppTheme.caption(
+                size: 12,
+                color: AppTheme.inkMuted,
+                weight: FontWeight.w500,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 4),
             Text(
-              snippet,
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              title,
+              style: AppTheme.cardTitle(
+                size: 16,
+                color: AppTheme.inkPrimary,
+              ),
             ),
-            const SizedBox(height: 16),
-            const Row(
-              children: [
-                Text(
-                  'Baca Selengkapnya',
-                  style: TextStyle(
-                    color: Colors.amber,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
-                ),
-                SizedBox(width: 4),
-                Icon(Icons.arrow_forward, color: Colors.amber, size: 14),
-              ],
-            ),
+            if (snippet.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                snippet,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AppTheme.body(size: 13.3, color: AppTheme.inkSecondary),
+              ),
+            ],
           ],
         ),
       ),

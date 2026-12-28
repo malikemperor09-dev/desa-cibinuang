@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/api_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/page_transitions.dart';
 import 'admin_dashboard_screen.dart';
 
 class AbsensiScreen extends StatefulWidget {
@@ -14,21 +18,34 @@ class AbsensiScreen extends StatefulWidget {
 class _AbsensiScreenState extends State<AbsensiScreen> {
   final TextEditingController _usernameController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _manualQrController = TextEditingController();
 
   bool _isLoggedIn = ApiService.isLoggedIn;
   bool _isLoggingIn = false;
   bool _isSubmitting = false;
 
-  // Data login perangkat desa
-  String _namaPerangkat = ApiService.currentUser?['full_name']?.toString() ?? '';
-  String _jabatanPerangkat = ApiService.currentUser?['jabatan']?.toString() ?? '';
+  // Mode Presensi: 'qr' (Utama) | 'gps' (Legacy GPS + Swafoto dipertahankan)
+  String _attendanceMethod = 'qr';
 
-  // Koordinat acuan Balai Desa Cibinuang (diperbarui dari backend saat login)
+  // QR Scanner State
+  MobileScannerController? _scannerController;
+  bool _isCameraActive = false;
+  bool _isProcessingQr = false;
+  String? _cameraErrorMessage;
+  _QrScanFeedback? _lastQrResult;
+
+  // Data login perangkat desa
+  String _namaPerangkat =
+      ApiService.currentUser?['full_name']?.toString() ?? '';
+  String _jabatanPerangkat =
+      ApiService.currentUser?['jabatan']?.toString() ?? '';
+
+  // Koordinat acuan Balai Desa Cibinuang (untuk metode GPS + Swafoto)
   double _officeLat = -6.9978426;
   double _officeLng = 108.4732955;
   String _officeName = 'Balai Desa Cibinuang';
 
-  // Data Absensi
+  // Data Absensi GPS
   XFile? _photoFile;
   String? _photoName;
   bool _isCheckingLocation = false;
@@ -52,9 +69,31 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
 
   @override
   void dispose() {
+    _stopCameraScanner();
     _usernameController.dispose();
     _passwordController.dispose();
+    _manualQrController.dispose();
     super.dispose();
+  }
+
+  void _startCameraScanner() {
+    _stopCameraScanner();
+    setState(() {
+      _cameraErrorMessage = null;
+      _lastQrResult = null;
+      _scannerController = MobileScannerController(
+        detectionSpeed: DetectionSpeed.noDuplicates,
+        facing: CameraFacing.back,
+      );
+      _isCameraActive = true;
+    });
+  }
+
+  void _stopCameraScanner() {
+    final ctrl = _scannerController;
+    _scannerController = null;
+    _isCameraActive = false;
+    ctrl?.dispose();
   }
 
   Future<void> _login() async {
@@ -63,8 +102,8 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     if (username.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Username dan Password wajib diisi!'),
-          backgroundColor: Colors.orange,
+          content: Text('Username dan kata sandi wajib diisi.'),
+          backgroundColor: AppTheme.statusWarning,
         ),
       );
       return;
@@ -72,7 +111,8 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
 
     setState(() => _isLoggingIn = true);
     try {
-      final data = await ApiService.login(username: username, password: password);
+      final data =
+          await ApiService.login(username: username, password: password);
       final user = Map<String, dynamic>.from(data['user'] as Map);
       final office = data['office'] is Map
           ? Map<String, dynamic>.from(data['office'] as Map)
@@ -96,7 +136,7 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e.toString()),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.statusDanger,
         ),
       );
     }
@@ -114,6 +154,118 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     }
   }
 
+  /// Memvalidasi token QR ke backend dan memetakan seluruh 7 status resmi:
+  /// Berhasil, QR kedaluwarsa, Sesi belum aktif, Sudah melakukan absensi,
+  /// Akun tidak memiliki izin, QR tidak valid, dan Koneksi bermasalah.
+  Future<void> _processScannedQrToken(String rawToken) async {
+    final cleanToken = rawToken.trim();
+    if (cleanToken.isEmpty || _isProcessingQr) return;
+
+    setState(() {
+      _isProcessingQr = true;
+      _lastQrResult = null;
+    });
+
+    if (_isCameraActive) {
+      _stopCameraScanner();
+    }
+
+    try {
+      final created = await ApiService.scanQrAbsensi(qrToken: cleanToken);
+      if (!mounted) return;
+      _manualQrController.clear();
+      setState(() {
+        _isProcessingQr = false;
+        _lastQrResult = _QrScanFeedback(
+          isSuccess: true,
+          title: 'Presensi QR Berhasil Dicatat',
+          statusBadge: created['status_kehadiran']?.toString() ?? 'Berhasil',
+          message:
+              '${created['judul_sesi'] ?? 'Presensi Perangkat Desa'}\n'
+              'Nama: ${created['full_name'] ?? _namaPerangkat}\n'
+              'Waktu Server: ${created['waktu_absen'] ?? '-'}',
+          icon: Icons.check_circle_outline_rounded,
+          accentColor: AppTheme.statusSuccess,
+          bgColor: AppTheme.statusSuccessBg,
+        );
+      });
+      _loadHistory();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      final errCode = e.code ?? '';
+      String title = 'QR Code Tidak Valid';
+      String badge = 'QR Tidak Valid';
+      IconData icon = Icons.qr_code_rounded;
+      Color accent = AppTheme.statusDanger;
+      Color bg = AppTheme.statusDangerBg;
+
+      if (errCode == 'QR_EXPIRED' || e.statusCode == 410) {
+        title = 'QR Code Kedaluwarsa';
+        badge = 'QR Kedaluwarsa';
+        icon = Icons.timer_off_outlined;
+        accent = AppTheme.statusWarning;
+        bg = AppTheme.statusWarningBg;
+      } else if (errCode == 'SESSION_NOT_ACTIVE') {
+        title = 'Sesi Absensi Belum Aktif';
+        badge = 'Sesi Belum Aktif';
+        icon = Icons.schedule_rounded;
+        accent = AppTheme.statusInfo;
+        bg = AppTheme.statusInfoBg;
+      } else if (errCode == 'ALREADY_ATTENDED' || e.statusCode == 409) {
+        title = 'Sudah Melakukan Absensi';
+        badge = 'Sudah Absen';
+        icon = Icons.task_alt_rounded;
+        accent = AppTheme.statusInfo;
+        bg = AppTheme.statusInfoBg;
+      } else if (errCode == 'NO_PERMISSION' ||
+          e.statusCode == 403 ||
+          e.statusCode == 401) {
+        title = 'Akun Tidak Memiliki Izin';
+        badge = 'Tidak Diizinkan';
+        icon = Icons.lock_person_outlined;
+        accent = AppTheme.statusDanger;
+        bg = AppTheme.statusDangerBg;
+      } else if (errCode == 'NETWORK_ERROR' ||
+          errCode == 'NETWORK_TIMEOUT' ||
+          e.statusCode == 0 ||
+          e.statusCode == 408) {
+        title = 'Koneksi Bermasalah';
+        badge = 'Gangguan Jaringan';
+        icon = Icons.wifi_off_rounded;
+        accent = AppTheme.statusWarning;
+        bg = AppTheme.statusWarningBg;
+      }
+
+      setState(() {
+        _isProcessingQr = false;
+        _lastQrResult = _QrScanFeedback(
+          isSuccess: false,
+          title: title,
+          statusBadge: badge,
+          message: e.message,
+          icon: icon,
+          accentColor: accent,
+          bgColor: bg,
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isProcessingQr = false;
+        _lastQrResult = _QrScanFeedback(
+          isSuccess: false,
+          title: 'Koneksi Bermasalah',
+          statusBadge: 'Gangguan Jaringan',
+          message: e.toString(),
+          icon: Icons.wifi_off_rounded,
+          accentColor: AppTheme.statusWarning,
+          bgColor: AppTheme.statusWarningBg,
+        );
+      });
+    }
+  }
+
+  // ==================== METODE LEGACY: GPS + SWAFOTO ====================
   Future<void> _verifyLocation() async {
     setState(() {
       _isCheckingLocation = true;
@@ -152,7 +304,7 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
         maxHeight: 800,
         imageQuality: 85,
       );
-    } catch (e) {
+    } catch (_) {
       image = await picker.pickImage(
         source: ImageSource.gallery,
         maxWidth: 800,
@@ -169,12 +321,13 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     }
   }
 
-  Future<void> _submitAbsensi(String jenisAbsen) async {
+  Future<void> _submitGpsAbsensi(String jenisAbsen) async {
     if (!_isLocationValid) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Silakan verifikasi lokasi kantor desa terlebih dahulu!'),
-          backgroundColor: Colors.orange,
+          content:
+              Text('Silakan verifikasi lokasi kantor desa terlebih dahulu!'),
+          backgroundColor: AppTheme.statusWarning,
         ),
       );
       return;
@@ -183,8 +336,9 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     if (_photoFile == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Wajib mengambil foto kamera selfie bukti kehadiran!'),
-          backgroundColor: Colors.orange,
+          content:
+              Text('Wajib mengambil foto kamera selfie bukti kehadiran!'),
+          backgroundColor: AppTheme.statusWarning,
         ),
       );
       return;
@@ -209,21 +363,32 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
       showDialog(
         context: context,
         builder: (context) => AlertDialog(
-          icon: const Icon(Icons.check_circle, color: Colors.green, size: 50),
-          title: Text('Absensi $jenisAbsen Berhasil!'),
+          icon: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: const BoxDecoration(
+              color: AppTheme.statusSuccessBg,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.check_circle_outline_rounded,
+              color: AppTheme.statusSuccess,
+              size: 36,
+            ),
+          ),
+          title: Text(
+            'Absensi $jenisAbsen Berhasil',
+            style: AppTheme.cardTitle(size: 19, color: AppTheme.forestGreen),
+          ),
           content: Text(
             'Nama: ${created['full_name'] ?? _namaPerangkat}\n'
             'Jabatan: ${created['jabatan'] ?? _jabatanPerangkat}\n'
             'Waktu Server: ${created['waktu_absen'] ?? '-'}\n'
-            'Jarak: ${created['jarak_meter'] ?? 0} meter dari $_officeName\n'
-            'Bukti Foto: Tersimpan di server',
+            'Jarak: ${created['jarak_meter'] ?? 0} meter dari $_officeName',
+            style: AppTheme.body(size: 13.8, color: AppTheme.inkPrimary),
           ),
           actions: [
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1B5E20),
-                foregroundColor: Colors.white,
-              ),
+              style: AppTheme.primaryButtonStyle(),
               onPressed: () => Navigator.pop(context),
               child: const Text('Selesai'),
             ),
@@ -236,7 +401,7 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e.toString()),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.statusDanger,
         ),
       );
     }
@@ -244,39 +409,168 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final isDesktop = width >= 920;
+
     return AppScaffold(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 650),
+      currentRouteKey: 'absensi',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const PageHeaderBanner(
+            category: 'Sistem Internal Aparatur Desa',
+            title: 'Presensi Perangkat Desa Cibinuang',
+            subtitle:
+                'Pindai QR Code sesi aktif yang ditampilkan di Balai Desa atau gunakan presensi GPS & swafoto.',
+          ),
+          Padding(
+            padding: EdgeInsets.symmetric(vertical: width < 600 ? 26 : 40),
+            child: ContentContainer(
+              child: _isLoggedIn
+                  ? _buildAbsensiWorkspace(isDesktop)
+                  : _buildLoginForm(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLoginForm() {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Container(
+          decoration: BoxDecoration(
+            color: AppTheme.white,
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+            border: Border.all(color: AppTheme.borderSubtle),
+            boxShadow: AppTheme.softShadow(),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppTheme.radiusMd),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header Judul Halaman
-                const Center(
+                Container(
+                  width: double.infinity,
+                  height: 4,
+                  color: AppTheme.forestGreen,
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(26),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'PORTAL ABSENSI PERANGKAT DESA',
-                        style: TextStyle(
-                          color: Colors.amberAccent,
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        textAlign: TextAlign.center,
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppTheme.sageGreen,
+                              borderRadius:
+                                  BorderRadius.circular(AppTheme.radiusSm),
+                            ),
+                            child: const Icon(
+                              Icons.qr_code_scanner_rounded,
+                              color: AppTheme.forestGreen,
+                              size: 24,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Otentikasi Aparatur',
+                                  style: AppTheme.eyebrow(
+                                    size: 11.5,
+                                    color: AppTheme.warmSandDark,
+                                  ),
+                                ),
+                                Text(
+                                  'Login Perangkat Desa',
+                                  style: AppTheme.cardTitle(
+                                    size: 19,
+                                    color: AppTheme.inkPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      SizedBox(height: 8),
+                      const SizedBox(height: 14),
                       Text(
-                        'Sistem kehadiran digital aparatur Pemerintah Desa Cibinuang berbasis GPS & Kamera',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                        textAlign: TextAlign.center,
+                        'Masuk menggunakan Username atau NIPD untuk memindai QR Code Presensi Harian Balai Desa Cibinuang.',
+                        style: AppTheme.body(
+                            size: 13.5, color: AppTheme.inkSecondary),
+                      ),
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: _usernameController,
+                        style:
+                            AppTheme.body(size: 14, color: AppTheme.inkPrimary),
+                        decoration: AppTheme.inputDecoration(
+                          label: 'Username / NIPD',
+                          prefixIcon: Icons.person_outline_rounded,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: _passwordController,
+                        obscureText: true,
+                        onSubmitted: (_) => _login(),
+                        style:
+                            AppTheme.body(size: 14, color: AppTheme.inkPrimary),
+                        decoration: AppTheme.inputDecoration(
+                          label: 'Kata Sandi',
+                          prefixIcon: Icons.lock_outline_rounded,
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: ElevatedButton.icon(
+                          style: AppTheme.primaryButtonStyle(),
+                          onPressed: _isLoggingIn ? null : _login,
+                          icon: _isLoggingIn
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppTheme.white,
+                                  ),
+                                )
+                              : const Icon(Icons.login_rounded, size: 18),
+                          label: const Text('Masuk & Buka Presensi'),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppTheme.cream,
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusSm),
+                          border: Border.all(color: AppTheme.borderSubtle),
+                        ),
+                        child: Text(
+                          'Akun Perangkat Desa:\n• Sekdes: perangkat / 123456\n• Kaur Keuangan: kaur_keuangan / 123456\n• Kepala Desa (Admin): admin / admin123',
+                          style: AppTheme.caption(
+                            size: 12,
+                            color: AppTheme.inkSecondary,
+                            height: 1.5,
+                          ),
+                        ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 30),
-
-                _isLoggedIn ? _buildAbsensiPanel() : _buildLoginForm(),
               ],
             ),
           ),
@@ -285,407 +579,733 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     );
   }
 
-  // FORM LOGIN PERANGKAT DESA
-  Widget _buildLoginForm() {
-    return Container(
-      padding: const EdgeInsets.all(24.0),
+  Widget _buildAbsensiWorkspace(bool isDesktop) {
+    final profileBar = Container(
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.25)),
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 12,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          const Row(
+          Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.admin_panel_settings, color: Colors.amber, size: 30),
-              SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Login Perangkat Desa',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: AppTheme.forestGreen,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                ),
+                child: const Icon(
+                  Icons.person_outline_rounded,
+                  color: AppTheme.warmSand,
+                  size: 25,
                 ),
               ),
-            ],
-          ),
-          const Divider(height: 30, color: Colors.white24),
-          const Text(
-            'Silakan masuk menggunakan NIPD / Username Perangkat Desa Cibinuang.',
-            style: TextStyle(fontSize: 13, color: Colors.white70),
-          ),
-          const SizedBox(height: 20),
-          TextField(
-            controller: _usernameController,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              labelText: 'Username / NIPD',
-              labelStyle: const TextStyle(color: Colors.white70),
-              prefixIcon: const Icon(Icons.person, color: Colors.amber),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.white.withOpacity(0.4)),
-              ),
-              focusedBorder: const OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.amber),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _passwordController,
-            obscureText: true,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              labelText: 'Password',
-              labelStyle: const TextStyle(color: Colors.white70),
-              prefixIcon: const Icon(Icons.lock, color: Colors.amber),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.white.withOpacity(0.4)),
-              ),
-              focusedBorder: const OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.amber),
-              ),
-            ),
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.amber,
-                foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              onPressed: _isLoggingIn ? null : _login,
-              child: _isLoggingIn
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.black,
-                      ),
-                    )
-                  : const Text(
-                      'MASUK APLIKASI',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Center(
-            child: Text(
-              'Akun Demo: perangkat / 123456  |  admin / admin123',
-              style: TextStyle(fontSize: 11, color: Colors.amberAccent),
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // PANEL ABSENSI PERANGKAT DESA
-  Widget _buildAbsensiPanel() {
-    final koordinatKantor = '$_officeLat, $_officeLng ($_officeName)';
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(16.0),
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.15),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white.withOpacity(0.25)),
-          ),
-          child: Row(
-            children: [
-              const CircleAvatar(
-                radius: 28,
-                backgroundColor: Colors.amber,
-                child: Icon(Icons.person, color: Colors.black, size: 32),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
+              const SizedBox(width: 14),
+              Flexible(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       _namaPerangkat,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.amber,
-                      ),
+                      style: AppTheme.cardTitle(
+                          size: 16.5, color: AppTheme.inkPrimary),
                     ),
                     Text(
                       _jabatanPerangkat,
-                      style: const TextStyle(fontSize: 13, color: Colors.white),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Kantor: $koordinatKantor',
-                      style: const TextStyle(fontSize: 11, color: Colors.white70),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.caption(
+                          size: 13, color: AppTheme.inkSecondary),
                     ),
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.dashboard_customize, color: Colors.amber),
-                tooltip: 'Dashboard Admin',
+            ],
+          ),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                style: AppTheme.secondaryOutlineStyle(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                ),
                 onPressed: () {
+                  _stopCameraScanner();
                   Navigator.pushReplacement(
                     context,
-                    MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                    smoothPageRoute(const AdminDashboardScreen()),
                   );
                 },
+                icon: const Icon(Icons.space_dashboard_outlined, size: 17),
+                label: Text(
+                  ApiService.isAdmin ? 'Kelola QR & Admin' : 'Dashboard',
+                ),
               ),
-              IconButton(
-                icon: const Icon(Icons.logout, color: Colors.redAccent),
-                tooltip: 'Keluar',
+              OutlinedButton.icon(
+                style: AppTheme.secondaryOutlineStyle(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  borderColor: AppTheme.statusDanger,
+                  foregroundColor: AppTheme.statusDanger,
+                ),
                 onPressed: () {
+                  _stopCameraScanner();
                   ApiService.clearSession();
                   setState(() {
                     _isLoggedIn = false;
                     _isLocationValid = false;
                     _photoFile = null;
                     _photoName = null;
+                    _lastQrResult = null;
                     _riwayatAbsensi = [];
                     _usernameController.clear();
                     _passwordController.clear();
                   });
                 },
+                icon: const Icon(Icons.logout_rounded, size: 17),
+                label: const Text('Keluar'),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 20),
-        Container(
-          padding: const EdgeInsets.all(20.0),
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.15),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white.withOpacity(0.25)),
+        ],
+      ),
+    );
+
+    final mainAttendanceCard = Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _methodChip(
+                keyName: 'qr',
+                icon: Icons.qr_code_scanner_rounded,
+                label: 'Scan QR Absensi',
+              ),
+              _methodChip(
+                keyName: 'gps',
+                icon: Icons.gps_fixed_rounded,
+                label: 'Presensi GPS & Selfie',
+              ),
+            ],
           ),
-          child: Column(
+          const Divider(height: 26),
+          if (_attendanceMethod == 'qr')
+            _buildQrScannerPanel()
+          else
+            _buildGpsSelfiePanel(),
+        ],
+      ),
+    );
+
+    final historyCard = _buildHistoryCard();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        profileBar,
+        const SizedBox(height: 22),
+        if (isDesktop)
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Formulir Presensi Harian Realtime',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.amber,
-                ),
+              Expanded(flex: 6, child: mainAttendanceCard),
+              const SizedBox(width: 24),
+              Expanded(flex: 5, child: historyCard),
+            ],
+          )
+        else ...[
+          mainAttendanceCard,
+          const SizedBox(height: 22),
+          historyCard,
+        ],
+      ],
+    );
+  }
+
+  Widget _methodChip({
+    required String keyName,
+    required IconData icon,
+    required String label,
+  }) {
+    final active = _attendanceMethod == keyName;
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+      onTap: () {
+        if (keyName != 'qr') _stopCameraScanner();
+        setState(() => _attendanceMethod = keyName);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: active ? AppTheme.forestGreen : AppTheme.cream,
+          borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+          border: Border.all(
+            color: active ? AppTheme.forestGreen : AppTheme.borderSubtle,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: active ? AppTheme.warmSand : AppTheme.forestGreen,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: AppTheme.label(
+                size: 13,
+                color: active ? AppTheme.white : AppTheme.inkPrimary,
               ),
-              const Divider(height: 24, color: Colors.white24),
-              const Text(
-                '1. Deteksi Lokasi GPS Kantor Desa:',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==================== PANEL 1: SCAN QR CODE PERANGKAT DESA ====================
+  Widget _buildQrScannerPanel() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Pemindai QR Code Presensi',
+          style: AppTheme.cardTitle(size: 18.5, color: AppTheme.forestGreen),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Arahkan kamera ke QR Code aktif yang ditampilkan oleh Administrator Balai Desa Cibinuang.',
+          style: AppTheme.body(size: 13.5, color: AppTheme.inkSecondary),
+        ),
+        const SizedBox(height: 18),
+
+        // Status Feedback Hasil Scan (7 Status Resmi)
+        if (_lastQrResult != null) ...[
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 18),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: _lastQrResult!.bgColor,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(
+                color: _lastQrResult!.accentColor.withValues(alpha: 0.4),
               ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: _isLocationValid
-                      ? Colors.green.withOpacity(0.2)
-                      : Colors.amber.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: _isLocationValid ? Colors.greenAccent : Colors.amber,
-                  ),
-                ),
-                child: Row(
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Icon(
-                      _isLocationValid ? Icons.location_on : Icons.my_location,
-                      color: _isLocationValid ? Colors.greenAccent : Colors.amber,
+                      _lastQrResult!.icon,
+                      color: _lastQrResult!.accentColor,
+                      size: 22,
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _locationStatus,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: _isLocationValid ? Colors.greenAccent : Colors.amber,
-                        ),
+                    Text(
+                      _lastQrResult!.title,
+                      style: AppTheme.cardTitle(
+                        size: 15.5,
+                        color: _lastQrResult!.accentColor,
                       ),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.amber),
-                ),
-                onPressed: _isCheckingLocation ? null : _verifyLocation,
-                icon: _isCheckingLocation
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amber),
-                      )
-                    : const Icon(Icons.gps_fixed, color: Colors.amber),
-                label: const Text('Cek Koordinat GPS Saya'),
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                '2. Swafoto Kamera (Selfie Kehadiran):',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
-              ),
-              const SizedBox(height: 8),
-              InkWell(
-                onTap: _takeSelfie,
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: _photoName != null ? Colors.amber : Colors.white30,
-                      width: _photoName != null ? 2 : 1,
-                    ),
+                const SizedBox(height: 8),
+                Text(
+                  _lastQrResult!.message,
+                  style: AppTheme.body(
+                    size: 13.2,
+                    color: AppTheme.inkPrimary,
+                    height: 1.5,
                   ),
-                  child: Column(
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        if (_isProcessingQr)
+          const LoadingStatePanel(
+            label: 'Memvalidasi token QR dan mencatat kehadiran ke server...',
+          )
+        else if (_isCameraActive && _scannerController != null)
+          Column(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                child: SizedBox(
+                  height: 290,
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      Icon(
-                        _photoName != null ? Icons.check_circle : Icons.camera_alt,
-                        size: 36,
-                        color: _photoName != null ? Colors.amber : Colors.white70,
+                      MobileScanner(
+                        controller: _scannerController!,
+                        onDetect: (capture) {
+                          for (final barcode in capture.barcodes) {
+                            final raw = barcode.rawValue;
+                            if (raw != null && raw.trim().isNotEmpty) {
+                              _processScannedQrToken(raw);
+                              break;
+                            }
+                          }
+                        },
+                        errorBuilder: (context, error, _) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted && _cameraErrorMessage == null) {
+                              setState(() {
+                                _cameraErrorMessage =
+                                    'Izin kamera tidak diberikan atau perangkat kamera tidak tersedia (${error.errorCode.name}). Silakan izinkan akses kamera di pengaturan browser/HP atau gunakan input kode fallback di bawah.';
+                              });
+                            }
+                          });
+                          return Container(
+                            color: AppTheme.deepForest,
+                            padding: const EdgeInsets.all(20),
+                            alignment: Alignment.center,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.no_photography_outlined,
+                                  color: AppTheme.warmSand,
+                                  size: 40,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Kamera Tidak Dapat Diakses',
+                                  style: AppTheme.cardTitle(
+                                    size: 16,
+                                    color: AppTheme.white,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Berikan izin kamera pada perangkat Android/Browser Anda, atau masukkan token sesi QR pada kolom fallback di bawah.',
+                                  style: AppTheme.caption(
+                                    size: 12.5,
+                                    color: AppTheme.sageGreen,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
-                      const SizedBox(height: 8),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        child: Text(
-                          _photoName ?? 'Klik untuk Buka Kamera Selfie',
-                          style: TextStyle(
-                            fontWeight: _photoName != null ? FontWeight.bold : FontWeight.normal,
-                            color: _photoName != null ? Colors.amber : Colors.white70,
+                      // Bingkai bidik QR
+                      Center(
+                        child: Container(
+                          width: 190,
+                          height: 190,
+                          decoration: BoxDecoration(
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusMd),
+                            border: Border.all(
+                              color: AppTheme.warmSand,
+                              width: 2.5,
+                            ),
                           ),
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 12),
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.amber,
-                        foregroundColor: Colors.black,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      onPressed: _isSubmitting ? null : () => _submitAbsensi('MASUK'),
-                      icon: const Icon(Icons.login),
-                      label: const Text('ABSEN MASUK', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
+                  OutlinedButton.icon(
+                    style: AppTheme.secondaryOutlineStyle(),
+                    onPressed: () => _scannerController?.switchCamera(),
+                    icon: const Icon(Icons.cameraswitch_outlined, size: 17),
+                    label: const Text('Ganti Kamera'),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.orange[900],
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      onPressed: _isSubmitting ? null : () => _submitAbsensi('PULANG'),
-                      icon: const Icon(Icons.logout),
-                      label: const Text('ABSEN PULANG', style: TextStyle(fontWeight: FontWeight.bold)),
+                  OutlinedButton.icon(
+                    style: AppTheme.secondaryOutlineStyle(
+                      borderColor: AppTheme.statusDanger,
+                      foregroundColor: AppTheme.statusDanger,
                     ),
+                    onPressed: () => setState(_stopCameraScanner),
+                    icon: const Icon(Icons.close_rounded, size: 17),
+                    label: const Text('Tutup Kamera'),
                   ),
                 ],
               ),
             ],
-          ),
-        ),
-        if (_riwayatAbsensi.isNotEmpty) ...[
-          const SizedBox(height: 20),
+          )
+        else
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white.withOpacity(0.2)),
+              color: AppTheme.sageGreen.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(color: AppTheme.sageBorder),
             ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Riwayat Presensi Terbaru',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.amber,
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: const BoxDecoration(
+                    color: AppTheme.white,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.qr_code_scanner_rounded,
+                    size: 36,
+                    color: AppTheme.forestGreen,
                   ),
                 ),
-                const Divider(height: 20, color: Colors.white24),
-                ..._riwayatAbsensi.take(10).map((row) {
-                  final jenis = row['jenis']?.toString() ?? '-';
-                  final waktu = row['waktu_absen']?.toString() ?? '-';
-                  final nama = row['full_name']?.toString() ?? _namaPerangkat;
-                  final isMasuk = jenis == 'MASUK';
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isMasuk ? Icons.login : Icons.logout,
-                          color: isMasuk ? Colors.greenAccent : Colors.orangeAccent,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '$jenis • $nama',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              Text(
-                                waktu,
-                                style: const TextStyle(color: Colors.white70, fontSize: 11),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          '${row['jarak_meter'] ?? 0} m',
-                          style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  );
-                }),
+                const SizedBox(height: 14),
+                Text(
+                  'Siap Memindai QR Presensi',
+                  style:
+                      AppTheme.cardTitle(size: 16.5, color: AppTheme.inkPrimary),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Tekan tombol di bawah untuk membuka pemindai kamera Android atau Web.',
+                  style:
+                      AppTheme.caption(size: 13, color: AppTheme.inkSecondary),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    style: AppTheme.primaryButtonStyle(),
+                    onPressed: _startCameraScanner,
+                    icon: const Icon(Icons.camera_alt_outlined, size: 19),
+                    label: const Text('Buka Kamera Pemindai QR'),
+                  ),
+                ),
               ],
             ),
           ),
+
+        if (_cameraErrorMessage != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            _cameraErrorMessage!,
+            style: AppTheme.caption(size: 12.2, color: AppTheme.statusWarning),
+          ),
         ],
+
+        const SizedBox(height: 20),
+
+        // Fallback jika izin kamera ditolak atau kamera perangkat bermasalah
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 8),
+          title: Text(
+            'Kendala izin kamera? Gunakan input token QR darurat',
+            style: AppTheme.label(size: 12.5, color: AppTheme.inkSecondary),
+          ),
+          children: [
+            const SizedBox(height: 6),
+            TextField(
+              controller: _manualQrController,
+              onSubmitted: _processScannedQrToken,
+              style: AppTheme.body(size: 13.5, color: AppTheme.inkPrimary),
+              decoration: AppTheme.inputDecoration(
+                label: 'Tempel Token QR Sesi Aktif',
+                hint: 'CBNQR.SES-...',
+                prefixIcon: Icons.vpn_key_outlined,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: AppTheme.secondaryOutlineStyle(),
+                onPressed: () =>
+                    _processScannedQrToken(_manualQrController.text),
+                icon: const Icon(Icons.verified_outlined, size: 17),
+                label: const Text('Validasi Token Kehadiran'),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
+
+  // ==================== PANEL 2: PRESENSI GPS + SELFIE (DIPERTAHANKAN) ====================
+  Widget _buildGpsSelfiePanel() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '1. Verifikasi Radius Lokasi GPS Balai Desa',
+          style: AppTheme.cardTitle(size: 14.5, color: AppTheme.inkPrimary),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: _isLocationValid
+                ? AppTheme.statusSuccessBg
+                : AppTheme.statusWarningBg,
+            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+            border: Border.all(
+              color: (_isLocationValid
+                      ? AppTheme.statusSuccess
+                      : AppTheme.statusWarning)
+                  .withValues(alpha: 0.35),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _isLocationValid
+                    ? Icons.verified_outlined
+                    : Icons.my_location_rounded,
+                color: _isLocationValid
+                    ? AppTheme.statusSuccess
+                    : AppTheme.statusWarning,
+                size: 20,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _locationStatus,
+                  style: AppTheme.body(
+                    size: 13,
+                    color: _isLocationValid
+                        ? AppTheme.statusSuccess
+                        : AppTheme.statusWarning,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          style: AppTheme.secondaryOutlineStyle(),
+          onPressed: _isCheckingLocation ? null : _verifyLocation,
+          icon: _isCheckingLocation
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppTheme.forestGreen,
+                  ),
+                )
+              : const Icon(Icons.gps_fixed_rounded, size: 17),
+          label: const Text('Verifikasi Koordinat GPS Sekarang'),
+        ),
+        const SizedBox(height: 22),
+        Text(
+          '2. Bukti Swafoto Kehadiran (Kamera)',
+          style: AppTheme.cardTitle(size: 14.5, color: AppTheme.inkPrimary),
+        ),
+        const SizedBox(height: 10),
+        InkWell(
+          borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+          onTap: _takeSelfie,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 16),
+            decoration: BoxDecoration(
+              color: _photoName != null ? AppTheme.sageGreen : AppTheme.cream,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(
+                color: _photoName != null
+                    ? AppTheme.forestGreen
+                    : AppTheme.borderSubtle,
+              ),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  _photoName != null
+                      ? Icons.check_circle_rounded
+                      : Icons.photo_camera_outlined,
+                  size: 32,
+                  color: AppTheme.forestGreen,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _photoName ?? 'Ketuk untuk Mengambil Swafoto Kehadiran',
+                  style: AppTheme.body(
+                    size: 13.5,
+                    color: AppTheme.inkPrimary,
+                    weight:
+                        _photoName != null ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            Expanded(
+              child: ElevatedButton.icon(
+                style: AppTheme.primaryButtonStyle(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                onPressed:
+                    _isSubmitting ? null : () => _submitGpsAbsensi('MASUK'),
+                icon: const Icon(Icons.login_rounded, size: 18),
+                label: const Text('Absen Masuk'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: ElevatedButton.icon(
+                style: AppTheme.warmSandButtonStyle(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                onPressed:
+                    _isSubmitting ? null : () => _submitGpsAbsensi('PULANG'),
+                icon: const Icon(Icons.logout_rounded, size: 18),
+                label: const Text('Absen Pulang'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryCard() {
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Riwayat Kehadiran Anda',
+                style:
+                    AppTheme.cardTitle(size: 17, color: AppTheme.forestGreen),
+              ),
+              IconButton(
+                tooltip: 'Muat ulang riwayat',
+                visualDensity: VisualDensity.compact,
+                onPressed: _loadHistory,
+                icon: const Icon(Icons.refresh_rounded,
+                    size: 18, color: AppTheme.forestGreen),
+              ),
+            ],
+          ),
+          const Divider(height: 22),
+          if (_riwayatAbsensi.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: Text(
+                'Belum ada catatan presensi yang tersimpan.',
+                style: AppTheme.body(size: 13.5, color: AppTheme.inkMuted),
+              ),
+            )
+          else
+            ..._riwayatAbsensi.take(10).map((row) {
+              final jenis = row['jenis']?.toString() ?? '-';
+              final metode = row['metode']?.toString() ?? 'GPS';
+              final waktu = row['waktu_absen']?.toString() ?? '-';
+              final statusKehadiran =
+                  row['status_kehadiran']?.toString() ?? 'Hadir';
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.cream,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                  border: Border.all(color: AppTheme.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    StatusPill(label: jenis),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$statusKehadiran • Metode $metode',
+                            style: AppTheme.cardTitle(
+                              size: 13.5,
+                              color: AppTheme.inkPrimary,
+                            ),
+                          ),
+                          Text(
+                            waktu,
+                            style: AppTheme.caption(
+                              size: 12,
+                              color: AppTheme.inkMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+class _QrScanFeedback {
+  final bool isSuccess;
+  final String title;
+  final String statusBadge;
+  final String message;
+  final IconData icon;
+  final Color accentColor;
+  final Color bgColor;
+
+  const _QrScanFeedback({
+    required this.isSuccess,
+    required this.title,
+    required this.statusBadge,
+    required this.message,
+    required this.icon,
+    required this.accentColor,
+    required this.bgColor,
+  });
 }

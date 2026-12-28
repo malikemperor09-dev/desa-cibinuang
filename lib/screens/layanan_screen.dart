@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/page_transitions.dart';
+import '../widgets/scroll_motion.dart';
+import 'portal_warga_screen.dart';
 
 class LayananScreen extends StatefulWidget {
   const LayananScreen({super.key});
@@ -41,8 +46,16 @@ class _LayananScreenState extends State<LayananScreen> {
     }
   }
 
+  IconData _serviceIcon(String? kode, String nama) {
+    final k = (kode ?? nama).toUpperCase();
+    if (k.contains('DOMISILI')) return Icons.home_work_outlined;
+    if (k.contains('SKU') || k.contains('USAHA')) return Icons.storefront_outlined;
+    if (k.contains('SKTM')) return Icons.volunteer_activism_outlined;
+    return Icons.description_outlined;
+  }
+
   void _showFormPengajuan(BuildContext context, String jenisSurat) {
-    final messenger = ScaffoldMessenger.of(context);
+    final outerContext = this.context;
     final namaController = TextEditingController();
     final nikController = TextEditingController();
     final waController = TextEditingController();
@@ -56,60 +69,113 @@ class _LayananScreenState extends State<LayananScreen> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setStateDialog) {
+            final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
             return AlertDialog(
-              title: Text('Pengajuan $jenisSurat'),
+              insetPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+              titlePadding: const EdgeInsets.fromLTRB(22, 20, 22, 8),
+              contentPadding: const EdgeInsets.fromLTRB(22, 8, 22, 18),
+              actionsPadding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Formulir Layanan Surat',
+                    style: AppTheme.eyebrow(
+                      size: 12,
+                      color: AppTheme.warmSandDark,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Pengajuan $jenisSurat',
+                    style: AppTheme.heading(
+                      size: 19,
+                      color: AppTheme.forestGreen,
+                    ),
+                  ),
+                ],
+              ),
               content: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 450),
+                constraints: const BoxConstraints(maxWidth: 480),
                 child: SingleChildScrollView(
+                  padding: EdgeInsets.only(bottom: bottomInset > 0 ? 12 : 0),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Isi formulir di bawah ini untuk mengajukan surat secara online:',
-                        style: TextStyle(fontSize: 12, color: Colors.black87),
-                      ),
-                      const SizedBox(height: 16),
-                      TextField(
-                        controller: namaController,
-                        decoration: const InputDecoration(
-                          labelText: 'Nama Lengkap Pemohon',
-                          border: OutlineInputBorder(),
+                      Text(
+                        'Pastikan data sesuai KTP/KK warga Desa Cibinuang agar verifikasi perangkat desa berjalan cepat.',
+                        style: AppTheme.body(
+                          size: 13,
+                          color: AppTheme.inkSecondary,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 18),
+                      TextField(
+                        controller: namaController,
+                        style: AppTheme.body(
+                            size: 14, color: AppTheme.inkPrimary),
+                        decoration: AppTheme.inputDecoration(
+                          label: 'Nama Lengkap Pemohon',
+                          hint: 'Sesuai KTP',
+                          prefixIcon: Icons.person_outline_rounded,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
                       TextField(
                         controller: nikController,
                         keyboardType: TextInputType.number,
                         maxLength: 16,
-                        decoration: const InputDecoration(
-                          labelText: 'NIK / No. KTP (16 digit)',
-                          border: OutlineInputBorder(),
+                        style: AppTheme.body(
+                            size: 14, color: AppTheme.inkPrimary),
+                        decoration: AppTheme.inputDecoration(
+                          label: 'NIK / Nomor KTP (16 digit)',
+                          hint: '3208xxxxxxxxxxxx',
+                          prefixIcon: Icons.badge_outlined,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 8),
                       TextField(
                         controller: waController,
                         keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'Nomor WhatsApp / Telepon',
-                          border: OutlineInputBorder(),
+                        style: AppTheme.body(
+                            size: 14, color: AppTheme.inkPrimary),
+                        decoration: AppTheme.inputDecoration(
+                          label: 'Nomor WhatsApp / Telepon Aktif',
+                          hint: '08xxxxxxxxxx',
+                          prefixIcon: Icons.phone_outlined,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       TextField(
                         controller: keperluanController,
-                        maxLines: 2,
-                        decoration: const InputDecoration(
-                          labelText: 'Keperluan / Alasan Pengajuan Surat',
-                          border: OutlineInputBorder(),
+                        maxLines: 3,
+                        style: AppTheme.body(
+                            size: 14, color: AppTheme.inkPrimary),
+                        decoration: AppTheme.inputDecoration(
+                          label: 'Keperluan / Alasan Pengajuan Surat',
+                          hint: 'Tuliskan tujuan penggunaan surat...',
                         ),
                       ),
                       if (formError != null) ...[
                         const SizedBox(height: 12),
-                        Text(
-                          formError!,
-                          style: const TextStyle(color: Colors.red, fontSize: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.statusDangerBg,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusSm),
+                          ),
+                          child: Text(
+                            formError!,
+                            style: AppTheme.body(
+                              size: 12.5,
+                              color: AppTheme.statusDanger,
+                              weight: FontWeight.w500,
+                            ),
+                          ),
                         ),
                       ],
                     ],
@@ -118,14 +184,12 @@ class _LayananScreenState extends State<LayananScreen> {
               ),
               actions: [
                 TextButton(
-                  onPressed: isSubmitting ? null : () => Navigator.pop(dialogContext),
+                  onPressed:
+                      isSubmitting ? null : () => Navigator.pop(dialogContext),
                   child: const Text('Batal'),
                 ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF1B5E20),
-                    foregroundColor: Colors.white,
-                  ),
+                ElevatedButton.icon(
+                  style: AppTheme.primaryButtonStyle(),
                   onPressed: isSubmitting
                       ? null
                       : () async {
@@ -134,7 +198,10 @@ class _LayananScreenState extends State<LayananScreen> {
                           final wa = waController.text.trim();
                           final keperluan = keperluanController.text.trim();
 
-                          if (nama.isEmpty || nik.isEmpty || wa.isEmpty || keperluan.isEmpty) {
+                          if (nama.isEmpty ||
+                              nik.isEmpty ||
+                              wa.isEmpty ||
+                              keperluan.isEmpty) {
                             setStateDialog(() {
                               formError = 'Semua field wajib diisi.';
                             });
@@ -156,15 +223,29 @@ class _LayananScreenState extends State<LayananScreen> {
                             );
                             if (!dialogContext.mounted) return;
                             Navigator.pop(dialogContext);
-                            final kode = created['kode_surat']?.toString() ?? '-';
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Permohonan $jenisSurat berhasil dikirim! Kode pelacakan: $kode (pantau di Portal Warga).',
-                                ),
-                                backgroundColor: Colors.green,
-                                duration: const Duration(seconds: 5),
-                              ),
+                            final kode = created['kode_referensi']?.toString() ??
+                                created['kode_surat']?.toString() ??
+                                '-';
+                            final pin =
+                                created['pin_lacak']?.toString() ?? '-';
+                            if (!outerContext.mounted) return;
+                            await PortalWargaScreen.showReferenceReceiptDialog(
+                              outerContext,
+                              title: 'Permohonan Surat Terkirim',
+                              kodeReferensi: kode,
+                              pinLacak: pin,
+                              onTrackNow: () {
+                                if (!outerContext.mounted) return;
+                                Navigator.push(
+                                  outerContext,
+                                  smoothPageRoute(
+                                    PortalWargaScreen(
+                                      initialKodeReferensi: kode,
+                                      initialPin: pin,
+                                    ),
+                                  ),
+                                );
+                              },
                             );
                           } catch (e) {
                             setStateDialog(() {
@@ -173,16 +254,17 @@ class _LayananScreenState extends State<LayananScreen> {
                             });
                           }
                         },
-                  child: isSubmitting
+                  icon: isSubmitting
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.white,
+                            color: AppTheme.white,
                           ),
                         )
-                      : const Text('Kirim Berkas'),
+                      : const Icon(Icons.send_outlined, size: 17),
+                  label: const Text('Kirim Permohonan'),
                 ),
               ],
             );
@@ -199,143 +281,297 @@ class _LayananScreenState extends State<LayananScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final isDesktop = width >= 920;
+
     return AppScaffold(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1000),
-          child: Column(
-            children: [
-              const Center(
-                child: Column(
-                  children: [
-                    Text(
-                      'LAYANAN MANDIRI MASYARAKAT',
-                      style: TextStyle(
-                        color: Colors.amberAccent,
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      'Kemudahan pengajuan surat administrasi secara online untuk warga Desa Cibinuang',
-                      style: TextStyle(color: Colors.white70, fontSize: 14),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
+      currentRouteKey: 'layanan',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PageHeaderBanner(
+            category: 'Pelayanan Administrasi Publik',
+            title: 'Layanan Pengajuan Surat Mandiri',
+            subtitle:
+                'Ajukan surat pengantar dan keterangan desa dari rumah. Pantau status verifikasi hingga surat siap diambil di loket Balai Desa Cibinuang.',
+            actions: [
+              ElevatedButton.icon(
+                style: AppTheme.warmSandButtonStyle(),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    smoothPageRoute(const PortalWargaScreen()),
+                  );
+                },
+                icon: const Icon(Icons.track_changes_rounded, size: 17),
+                label: const Text('Lacak Status Pengajuan di Portal Warga'),
               ),
-              const SizedBox(height: 35),
-              if (_isLoading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 40),
-                  child: CircularProgressIndicator(color: Colors.amber),
-                )
-              else if (_errorMessage != null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.amber.withOpacity(0.4)),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(
-                        _errorMessage!,
-                        style: const TextStyle(color: Colors.white70),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.amber,
-                          foregroundColor: Colors.black,
-                        ),
-                        onPressed: _loadJenisSurat,
-                        icon: const Icon(Icons.refresh, size: 16),
-                        label: const Text('Coba Lagi'),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Wrap(
-                  spacing: 20,
-                  runSpacing: 20,
-                  alignment: WrapAlignment.center,
-                  children: _jenisSuratList.map((item) {
-                    return _buildServiceGlassCard(
-                      context,
-                      title: item['nama']?.toString() ?? '-',
-                      description: item['deskripsi']?.toString() ?? '',
-                    );
-                  }).toList(),
-                ),
             ],
           ),
-        ),
-      ),
-    );
-  }
 
-  Widget _buildServiceGlassCard(
-    BuildContext context, {
-    required String title,
-    required String description,
-  }) {
-    return Container(
-      width: 300,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.15),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.25)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const CircleAvatar(
-            backgroundColor: Colors.amber,
-            radius: 22,
-            child: Icon(Icons.assignment, color: Colors.black),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Colors.white,
+          // Alur Pelayanan 3 Langkah
+          Container(
+            width: double.infinity,
+            decoration: const BoxDecoration(
+              color: AppTheme.white,
+              border: Border(bottom: BorderSide(color: AppTheme.borderSubtle)),
+            ),
+            padding: const EdgeInsets.symmetric(vertical: 22),
+            child: ContentContainer(
+              child: isDesktop
+                  ? Row(
+                      children: [
+                        Expanded(
+                          child: _buildStepItem(
+                            '01',
+                            'Pilih Jenis Surat & Isi Data',
+                            'Lengkapi NIK, nomor WhatsApp aktif, serta tujuan permohonan.',
+                          ),
+                        ),
+                        const SizedBox(width: 20),
+                        Expanded(
+                          child: _buildStepItem(
+                            '02',
+                            'Verifikasi Perangkat Desa',
+                            'Aparatur memeriksa berkas dan menerbitkan kode pelacakan.',
+                          ),
+                        ),
+                        const SizedBox(width: 20),
+                        Expanded(
+                          child: _buildStepItem(
+                            '03',
+                            'Surat Siap Diambil',
+                            'Pantau status "Siap" di Portal Warga dan ambil dokumen di Balai Desa.',
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        _buildStepItem(
+                          '01',
+                          'Pilih Jenis Surat & Isi Data',
+                          'Lengkapi NIK, nomor WhatsApp aktif, serta tujuan permohonan.',
+                        ),
+                        const SizedBox(height: 12),
+                        _buildStepItem(
+                          '02',
+                          'Verifikasi Perangkat Desa',
+                          'Aparatur memeriksa berkas dan menerbitkan kode pelacakan.',
+                        ),
+                        const SizedBox(height: 12),
+                        _buildStepItem(
+                          '03',
+                          'Surat Siap Diambil',
+                          'Pantau status "Siap" di Portal Warga dan ambil dokumen di Balai Desa.',
+                        ),
+                      ],
+                    ),
             ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            description,
-            style: const TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-          const SizedBox(height: 20),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.amber,
-                foregroundColor: Colors.black,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              onPressed: () => _showFormPengajuan(context, title),
-              child: const Text(
-                'Ajukan Surat',
-                style: TextStyle(fontWeight: FontWeight.bold),
+
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 42),
+            child: ContentContainer(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SectionHeading(
+                    eyebrow: 'Katalog Layanan Administrasi',
+                    title: 'Daftar Surat yang Dapat Diajukan Online',
+                  ),
+                  const SizedBox(height: 24),
+                  if (_isLoading)
+                    const LoadingStatePanel(
+                        label: 'Memuat katalog layanan surat...')
+                  else if (_errorMessage != null)
+                    ApiErrorPanel(
+                      message: _errorMessage!,
+                      onRetry: _loadJenisSurat,
+                    )
+                  else if (_jenisSuratList.isEmpty)
+                    const EmptyStatePanel(
+                      icon: Icons.description_outlined,
+                      title: 'Layanan Surat Belum Tersedia',
+                      subtitle:
+                          'Daftar jenis surat belum dikonfigurasi pada server desa.',
+                    )
+                  else
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final maxW = constraints.maxWidth;
+                        final cols = maxW >= 900 ? 3 : (maxW >= 580 ? 2 : 1);
+                        final tileW = (maxW - ((cols - 1) * 18)) / cols;
+
+                        return Wrap(
+                          spacing: 18,
+                          runSpacing: 18,
+                          children: List.generate(_jenisSuratList.length, (i) {
+                            final item = _jenisSuratList[i];
+                            final title = item['nama']?.toString() ?? '-';
+                            final kode = item['kode']?.toString();
+                            final desc = item['deskripsi']?.toString() ?? '';
+                            return SizedBox(
+                              width: tileW,
+                              child: ScrollReveal(
+                                delay: Duration(milliseconds: 65 * i),
+                                distance: 16,
+                                child: _buildServiceDeskItem(
+                                  context,
+                                  kode: kode,
+                                  title: title,
+                                  description: desc,
+                                ),
+                              ),
+                            );
+                          }),
+                        );
+                      },
+                    ),
+                ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStepItem(String step, String title, String desc) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: AppTheme.sageGreen,
+            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+          ),
+          child: Text(
+            step,
+            style: AppTheme.label(
+              size: 12,
+              color: AppTheme.forestGreen,
+              weight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: AppTheme.heading(size: 14.5, color: AppTheme.inkPrimary),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                desc,
+                style: AppTheme.body(
+                  size: 12.5,
+                  color: AppTheme.inkSecondary,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildServiceDeskItem(
+    BuildContext context, {
+    required String? kode,
+    required String title,
+    required String description,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              height: 4,
+              color: AppTheme.forestGreen,
+            ),
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.sageGreen,
+                          borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                        ),
+                        child: Icon(
+                          _serviceIcon(kode, title),
+                          color: AppTheme.forestGreen,
+                          size: 22,
+                        ),
+                      ),
+                      if (kode != null && kode.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppTheme.cream,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusSm),
+                            border: Border.all(color: AppTheme.borderSubtle),
+                          ),
+                          child: Text(
+                            kode,
+                            style: AppTheme.label(
+                              size: 10.5,
+                              color: AppTheme.inkMuted,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    title,
+                    style: AppTheme.heading(size: 18, color: AppTheme.inkPrimary),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    description,
+                    style: AppTheme.body(
+                      size: 13.5,
+                      color: AppTheme.inkSecondary,
+                      height: 1.55,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      style: AppTheme.primaryButtonStyle(),
+                      onPressed: () => _showFormPengajuan(context, title),
+                      icon: const Icon(Icons.edit_document, size: 17),
+                      label: const Text('Ajukan Surat Ini'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

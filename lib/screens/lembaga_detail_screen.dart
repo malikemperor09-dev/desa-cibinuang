@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/scroll_motion.dart';
 
 class LembagaDetailScreen extends StatelessWidget {
   final String namaLembaga;
@@ -17,155 +20,211 @@ class LembagaDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    final isDesktop = width >= 860;
+
     final strukturPengurus = pengurus.isNotEmpty
         ? pengurus
         : [
             {'jabatan': 'Ketua / Pimpinan', 'nama': pimpinan},
-            {'jabatan': 'Sekretaris', 'nama': 'Tim Administrasi & Kesekretariatan'},
+            {
+              'jabatan': 'Sekretaris',
+              'nama': 'Tim Administrasi & Kesekretariatan'
+            },
             {'jabatan': 'Bendahara', 'nama': 'Pengelolaan Keuangan & Anggaran'},
-            {'jabatan': 'Seksi / Bidang Operasional', 'nama': 'Koordinasi Program Kerja Desa'},
+            {
+              'jabatan': 'Seksi / Bidang Operasional',
+              'nama': 'Koordinasi Program Kerja Desa'
+            },
           ];
 
-    return AppScaffold(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 900),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Tombol Kembali
-              TextButton.icon(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.arrow_back, color: Colors.amber),
-                label: const Text(
-                  'Kembali ke Daftar Lembaga',
-                  style: TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              // Header Lembaga
-              Center(
-                child: Column(
-                  children: [
-                    const CircleAvatar(
-                      radius: 36,
-                      backgroundColor: Colors.amber,
-                      child: Icon(Icons.groups, size: 40, color: Colors.black87),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      namaLembaga,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Pimpinan: $pimpinan',
-                      style: const TextStyle(color: Colors.amberAccent, fontSize: 13),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 30),
-
-              // Kartu Profil & Deskripsi Lengkap
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withOpacity(0.2)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Tentang Lembaga:',
-                      style: TextStyle(
-                        color: Colors.amber,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      deskripsi,
-                      style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-
-              // Struktur Kepengurusan Hierarki
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withOpacity(0.2)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Struktur Kepengurusan:',
-                      style: TextStyle(
-                        color: Colors.amber,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    ...strukturPengurus.map(
-                      (p) => _buildPengurusItem(
-                        p['jabatan'] ?? '-',
-                        p['nama'] ?? '-',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+    final overviewPane = Container(
+      padding: const EdgeInsets.all(26),
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
       ),
-    );
-  }
-
-  Widget _buildPengurusItem(String jabatan, String nama) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.person_pin, color: Colors.amber, size: 20),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Text(
+            'Peran & Deskripsi Lembaga',
+            style: AppTheme.eyebrow(
+              size: 12,
+              color: AppTheme.warmSandDark,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            deskripsi,
+            style: AppTheme.body(
+              size: 15,
+              color: AppTheme.inkPrimary,
+              height: 1.75,
+            ),
+          ),
+          const SizedBox(height: 22),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppTheme.sageGreen,
+              borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+              border: Border.all(color: AppTheme.sageBorder),
+            ),
+            child: Row(
               children: [
-                Text(
-                  jabatan,
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
-                ),
-                Text(
-                  nama,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+                const Icon(Icons.verified_outlined,
+                    color: AppTheme.forestGreen, size: 20),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Terdaftar sebagai mitra resmi Pemerintah Desa Cibinuang dalam pelaksanaan pemberdayaan dan pelayanan warga.',
+                    style: AppTheme.body(
+                      size: 13,
+                      color: AppTheme.forestGreen,
+                      weight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final structurePane = Container(
+      decoration: BoxDecoration(
+        color: AppTheme.white,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+            decoration: const BoxDecoration(
+              color: AppTheme.forestGreen,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(AppTheme.radiusMd),
+              ),
+            ),
+            child: Text(
+              'Susunan Pengurus Lembaga',
+              style: AppTheme.heading(size: 16.5, color: AppTheme.white),
+            ),
+          ),
+          for (int i = 0; i < strukturPengurus.length; i++) ...[
+            if (i > 0) const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: i == 0 ? AppTheme.warmSandLight : AppTheme.cream,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                      border: Border.all(color: AppTheme.borderSubtle),
+                    ),
+                    child: Icon(
+                      i == 0
+                          ? Icons.workspace_premium_outlined
+                          : Icons.person_outline_rounded,
+                      size: 18,
+                      color: i == 0
+                          ? AppTheme.warmSandDark
+                          : AppTheme.forestGreen,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strukturPengurus[i]['jabatan'] ?? '-',
+                          style: AppTheme.label(
+                            size: 11.5,
+                            color: AppTheme.inkMuted,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          strukturPengurus[i]['nama'] ?? '-',
+                          style: AppTheme.heading(
+                            size: 15,
+                            color: AppTheme.inkPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return AppScaffold(
+      currentRouteKey: 'lembaga',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PageHeaderBanner(
+            category: 'Profil Lembaga Kemasyarakatan',
+            title: namaLembaga,
+            subtitle: 'Ketua / Pimpinan: $pimpinan',
+            actions: [
+              OutlinedButton.icon(
+                style: AppTheme.secondaryOutlineStyle(
+                  borderColor: AppTheme.warmSand,
+                  foregroundColor: AppTheme.white,
+                ),
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                label: const Text('Kembali ke Daftar Lembaga'),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 42),
+            child: ContentContainer(
+              child: isDesktop
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 5,
+                          child: ScrollReveal(distance: 16, child: overviewPane),
+                        ),
+                        const SizedBox(width: 28),
+                        Expanded(
+                          flex: 6,
+                          child: ScrollReveal(
+                            delay: const Duration(milliseconds: 90),
+                            distance: 16,
+                            child: structurePane,
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        ScrollReveal(distance: 16, child: overviewPane),
+                        const SizedBox(height: 24),
+                        ScrollReveal(distance: 16, child: structurePane),
+                      ],
+                    ),
             ),
           ),
         ],

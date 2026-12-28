@@ -7,8 +7,11 @@ import '../config/api_config.dart';
 class ApiException implements Exception {
   final int statusCode;
   final String message;
+  final Map<String, dynamic>? details;
 
-  const ApiException(this.statusCode, this.message);
+  const ApiException(this.statusCode, this.message, [this.details]);
+
+  String? get code => details?['code']?.toString();
 
   @override
   String toString() => message;
@@ -31,7 +34,30 @@ class ApiService {
     _officeConfig = null;
   }
 
-  static String resolveImageUrl(String? path) {
+  /// Menghasilkan URL gambar lengkap. Untuk file privat (`pengaduan_`, `absensi_`),
+  /// menyertakan token sesi hanya jika petugas/admin sedang login.
+  static String resolveImageUrl(String? path, {bool includeAuthToken = false}) {
+    if (path == null || path.isEmpty) return '';
+    String fullUrl;
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      fullUrl = path;
+    } else {
+      final base = ApiConfig.baseUrl.replaceAll(RegExp(r'/+$'), '');
+      final rel = path.startsWith('/') ? path : '/$path';
+      fullUrl = '$base$rel';
+    }
+    final isPrivateFile =
+        path.contains('pengaduan_') || path.contains('absensi_');
+    if ((includeAuthToken || isPrivateFile) &&
+        _authToken != null &&
+        _authToken!.isNotEmpty) {
+      final sep = fullUrl.contains('?') ? '&' : '?';
+      return '$fullUrl${sep}token=${Uri.encodeQueryComponent(_authToken!)}';
+    }
+    return fullUrl;
+  }
+
+  static String resolveDownloadUrl(String? path) {
     if (path == null || path.isEmpty) return '';
     if (path.startsWith('http://') || path.startsWith('https://')) return path;
     final base = ApiConfig.baseUrl.replaceAll(RegExp(r'/+$'), '');
@@ -77,7 +103,10 @@ class ApiService {
 
     final msg = decoded['message']?.toString() ??
         'Permintaan gagal (${response.statusCode}).';
-    throw ApiException(response.statusCode, msg);
+    final details = decoded['details'] is Map
+        ? Map<String, dynamic>.from(decoded['details'] as Map)
+        : null;
+    throw ApiException(response.statusCode, msg, details);
   }
 
   static Future<dynamic> _get(String path, [Map<String, String>? query]) async {
@@ -91,40 +120,26 @@ class ApiService {
     } on TimeoutException {
       throw const ApiException(
         408,
-        'Koneksi ke server backend timeout. Pastikan backend sudah berjalan.',
+        'Koneksi ke server backend timeout. Periksa jaringan atau pastikan server berjalan.',
+        {'code': 'NETWORK_TIMEOUT'},
       );
     } catch (_) {
-      throw const ApiException(
+      throw ApiException(
         0,
         'Tidak dapat terhubung ke server backend (${ApiConfig.baseUrl}).',
+        const {'code': 'NETWORK_ERROR'},
       );
     }
   }
 
-  static Future<dynamic> _post(String path, Map<String, dynamic> body) async {
-    try {
-      final response = await http
-          .post(
-            _uri(path),
-            headers: _headers(includeJson: true),
-            body: jsonEncode(body),
-          )
-          .timeout(ApiConfig.timeout);
-      return _handleResponse(response);
-    } on ApiException {
-      rethrow;
-    } on TimeoutException {
-      throw const ApiException(
-        408,
-        'Koneksi ke server backend timeout. Pastikan backend sudah berjalan.',
-      );
-    } catch (_) {
-      throw const ApiException(
-        0,
-        'Tidak dapat terhubung ke server backend (${ApiConfig.baseUrl}).',
-      );
-    }
-  }
+  static Future<dynamic> _post(String path, Map<String, dynamic> body) =>
+      _sendWithBody('POST', path, body);
+
+  static Future<dynamic> _put(String path, Map<String, dynamic> body) =>
+      _sendWithBody('PUT', path, body);
+
+  static Future<dynamic> _patch(String path, Map<String, dynamic> body) =>
+      _sendWithBody('PATCH', path, body);
 
   static Future<dynamic> _sendWithBody(
     String method,
@@ -137,11 +152,17 @@ class ApiService {
       final encoded = jsonEncode(body);
       late http.Response response;
       if (method == 'PUT') {
-        response = await http.put(uri, headers: headers, body: encoded).timeout(ApiConfig.timeout);
+        response = await http
+            .put(uri, headers: headers, body: encoded)
+            .timeout(ApiConfig.timeout);
       } else if (method == 'PATCH') {
-        response = await http.patch(uri, headers: headers, body: encoded).timeout(ApiConfig.timeout);
+        response = await http
+            .patch(uri, headers: headers, body: encoded)
+            .timeout(ApiConfig.timeout);
       } else {
-        response = await http.post(uri, headers: headers, body: encoded).timeout(ApiConfig.timeout);
+        response = await http
+            .post(uri, headers: headers, body: encoded)
+            .timeout(ApiConfig.timeout);
       }
       return _handleResponse(response);
     } on ApiException {
@@ -149,21 +170,17 @@ class ApiService {
     } on TimeoutException {
       throw const ApiException(
         408,
-        'Koneksi ke server backend timeout. Pastikan backend sudah berjalan.',
+        'Koneksi ke server backend timeout. Periksa jaringan Anda.',
+        {'code': 'NETWORK_TIMEOUT'},
       );
     } catch (_) {
-      throw const ApiException(
+      throw ApiException(
         0,
         'Tidak dapat terhubung ke server backend (${ApiConfig.baseUrl}).',
+        const {'code': 'NETWORK_ERROR'},
       );
     }
   }
-
-  static Future<dynamic> _put(String path, Map<String, dynamic> body) =>
-      _sendWithBody('PUT', path, body);
-
-  static Future<dynamic> _patch(String path, Map<String, dynamic> body) =>
-      _sendWithBody('PATCH', path, body);
 
   static Future<dynamic> _delete(String path) async {
     try {
@@ -176,12 +193,14 @@ class ApiService {
     } on TimeoutException {
       throw const ApiException(
         408,
-        'Koneksi ke server backend timeout. Pastikan backend sudah berjalan.',
+        'Koneksi ke server backend timeout.',
+        {'code': 'NETWORK_TIMEOUT'},
       );
     } catch (_) {
-      throw const ApiException(
+      throw ApiException(
         0,
         'Tidak dapat terhubung ke server backend (${ApiConfig.baseUrl}).',
+        const {'code': 'NETWORK_ERROR'},
       );
     }
   }
@@ -200,6 +219,13 @@ class ApiService {
     return 'data:$mime;base64,${base64Encode(bytes)}';
   }
 
+  // ==================== APP RELEASE / ANDROID APK INFO ====================
+
+  static Future<Map<String, dynamic>> fetchAppReleaseInfo() async {
+    final res = await _get('/api/app-release');
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
   // ==================== PUBLIC INFO DESA ====================
 
   static Future<Map<String, dynamic>> fetchProfil() async {
@@ -207,8 +233,18 @@ class ApiService {
     return Map<String, dynamic>.from(res['data'] as Map);
   }
 
-  static Future<List<Map<String, dynamic>>> fetchPemerintahan() async {
-    final res = await _get('/api/pemerintahan');
+  static Future<List<Map<String, dynamic>>> fetchPemerintahan({
+    bool includeInactive = false,
+    String? query,
+    String? level,
+  }) async {
+    final params = <String, String>{};
+    if (includeInactive) params['all'] = '1';
+    if (query != null && query.trim().isNotEmpty) params['q'] = query.trim();
+    if (level != null && level.trim().isNotEmpty) {
+      params['level'] = level.trim();
+    }
+    final res = await _get('/api/pemerintahan', params);
     return List<Map<String, dynamic>>.from(
       (res['data'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
     );
@@ -250,6 +286,19 @@ class ApiService {
     );
   }
 
+  // ==================== PRIVACY-BY-DESIGN: LACAK LAPORAN / SURAT ====================
+
+  static Future<Map<String, dynamic>> trackLaporan({
+    required String kodeReferensi,
+    required String verifikasi,
+  }) async {
+    final res = await _post('/api/lacak', {
+      'kode_referensi': kodeReferensi.trim().toUpperCase(),
+      'verifikasi': verifikasi.trim(),
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
   // ==================== LAYANAN MANDIRI / SURAT ====================
 
   static Future<List<Map<String, dynamic>>> fetchSurat({
@@ -258,7 +307,9 @@ class ApiService {
   }) async {
     final params = <String, String>{};
     if (kode != null && kode.trim().isNotEmpty) params['kode'] = kode.trim();
-    if (status != null && status.trim().isNotEmpty) params['status'] = status.trim();
+    if (status != null && status.trim().isNotEmpty) {
+      params['status'] = status.trim();
+    }
     final res = await _get('/api/surat', params);
     return List<Map<String, dynamic>>.from(
       (res['data'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
@@ -290,7 +341,9 @@ class ApiService {
   }) async {
     final params = <String, String>{};
     if (kode != null && kode.trim().isNotEmpty) params['kode'] = kode.trim();
-    if (status != null && status.trim().isNotEmpty) params['status'] = status.trim();
+    if (status != null && status.trim().isNotEmpty) {
+      params['status'] = status.trim();
+    }
     final res = await _get('/api/pengaduan', params);
     return List<Map<String, dynamic>>.from(
       (res['data'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
@@ -341,6 +394,18 @@ class ApiService {
     return data;
   }
 
+  static Future<Map<String, dynamic>> scanQrAbsensi({
+    required String qrToken,
+    String? catatan,
+  }) async {
+    final res = await _post('/api/absensi/scan-qr', {
+      'qr_token': qrToken.trim(),
+      if (catatan != null && catatan.trim().isNotEmpty)
+        'catatan': catatan.trim(),
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
   static Future<Map<String, dynamic>> verifyLocation({
     required double latitude,
     required double longitude,
@@ -365,7 +430,8 @@ class ApiService {
       'latitude': latitude,
       'longitude': longitude,
       'foto_base64': fotoBase64,
-      if (catatan != null && catatan.trim().isNotEmpty) 'catatan': catatan.trim(),
+      if (catatan != null && catatan.trim().isNotEmpty)
+        'catatan': catatan.trim(),
     });
     return Map<String, dynamic>.from(res['data'] as Map);
   }
@@ -377,7 +443,166 @@ class ApiService {
     );
   }
 
-  // ==================== ADMIN / PERANGKAT MANAGEMENT ====================
+  // ==================== ADMIN: STRUKTUR PEMERINTAHAN CRUD ====================
+
+  static Future<Map<String, dynamic>> createPemerintahan({
+    required String nama,
+    required String jabatan,
+    required String level,
+    int urutan = 0,
+    String deskripsi = '',
+    String kontak = '',
+    bool aktif = true,
+    XFile? foto,
+  }) async {
+    final payload = <String, dynamic>{
+      'nama': nama.trim(),
+      'jabatan': jabatan.trim(),
+      'level': level,
+      'urutan': urutan,
+      'deskripsi': deskripsi.trim(),
+      'kontak': kontak.trim(),
+      'aktif': aktif ? 1 : 0,
+    };
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _post('/api/admin/pemerintahan', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> updatePemerintahan({
+    required int id,
+    String? nama,
+    String? jabatan,
+    String? level,
+    int? urutan,
+    String? deskripsi,
+    String? kontak,
+    bool? aktif,
+    XFile? foto,
+    bool removeFoto = false,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (nama != null) payload['nama'] = nama.trim();
+    if (jabatan != null) payload['jabatan'] = jabatan.trim();
+    if (level != null) payload['level'] = level;
+    if (urutan != null) payload['urutan'] = urutan;
+    if (deskripsi != null) payload['deskripsi'] = deskripsi.trim();
+    if (kontak != null) payload['kontak'] = kontak.trim();
+    if (aktif != null) payload['aktif'] = aktif ? 1 : 0;
+    if (removeFoto) payload['remove_foto'] = true;
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _put('/api/admin/pemerintahan/$id', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<void> deletePemerintahan(int id) async {
+    await _delete('/api/admin/pemerintahan/$id');
+  }
+
+  // ==================== ADMIN: QR ABSENSI & REKAP ====================
+
+  static Future<Map<String, dynamic>> fetchActiveQrSession() async {
+    final res = await _get('/api/admin/qr-absensi/active');
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> createQrSession({
+    required String jenis,
+    required int durasiJam,
+    String? judulSesi,
+    String? jamBatasTepat,
+  }) async {
+    final res = await _post('/api/admin/qr-absensi/sessions', {
+      'jenis': jenis,
+      'durasi_jam': durasiJam,
+      if (judulSesi != null && judulSesi.trim().isNotEmpty)
+        'judul_sesi': judulSesi.trim(),
+      if (jamBatasTepat != null && jamBatasTepat.trim().isNotEmpty)
+        'jam_batas_tepat': jamBatasTepat.trim(),
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> endQrSession(int sessionId) async {
+    final res =
+        await _post('/api/admin/qr-absensi/sessions/$sessionId/end', {});
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> fetchAbsensiRekap({
+    String mode = 'harian',
+    String? tanggal,
+    String? bulan,
+    String? query,
+    String? jabatan,
+    String? status,
+  }) async {
+    final params = <String, String>{'mode': mode};
+    if (tanggal != null && tanggal.isNotEmpty) params['tanggal'] = tanggal;
+    if (bulan != null && bulan.isNotEmpty) params['bulan'] = bulan;
+    if (query != null && query.trim().isNotEmpty) params['q'] = query.trim();
+    if (jabatan != null && jabatan.trim().isNotEmpty) {
+      params['jabatan'] = jabatan.trim();
+    }
+    if (status != null && status.trim().isNotEmpty) {
+      params['status'] = status.trim();
+    }
+    final res = await _get('/api/admin/absensi/rekap', params);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<String> exportAbsensiRekapCsv({
+    String mode = 'harian',
+    String? tanggal,
+    String? bulan,
+    String? query,
+    String? jabatan,
+    String? status,
+  }) async {
+    final params = <String, String>{
+      'mode': mode,
+      'format': 'csv',
+    };
+    if (tanggal != null && tanggal.isNotEmpty) params['tanggal'] = tanggal;
+    if (bulan != null && bulan.isNotEmpty) params['bulan'] = bulan;
+    if (query != null && query.trim().isNotEmpty) params['q'] = query.trim();
+    if (jabatan != null && jabatan.trim().isNotEmpty) {
+      params['jabatan'] = jabatan.trim();
+    }
+    if (status != null && status.trim().isNotEmpty) {
+      params['status'] = status.trim();
+    }
+    final response = await http
+        .get(_uri('/api/admin/absensi/rekap', params),
+            headers: _headers(includeJson: false))
+        .timeout(ApiConfig.timeout);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return response.body;
+    }
+    throw ApiException(
+        response.statusCode, 'Gagal mengekspor laporan rekap absensi.');
+  }
+
+  static Future<Map<String, dynamic>> updateDailyAttendanceStatus({
+    required int userId,
+    required String tanggal,
+    required String status,
+    String keterangan = '',
+  }) async {
+    final res = await _put('/api/admin/absensi/status-harian', {
+      'user_id': userId,
+      'tanggal': tanggal,
+      'status': status,
+      'keterangan': keterangan.trim(),
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  // ==================== ADMIN / PERANGKAT GENERAL MANAGEMENT ====================
 
   static Future<Map<String, dynamic>> fetchDashboard() async {
     final res = await _get('/api/admin/dashboard');
@@ -426,8 +651,10 @@ class ApiService {
     final res = await _post('/api/admin/berita', {
       'judul': judul.trim(),
       'isi_lengkap': isiLengkap.trim(),
-      if (tanggal != null && tanggal.trim().isNotEmpty) 'tanggal': tanggal.trim(),
-      if (snippet != null && snippet.trim().isNotEmpty) 'snippet': snippet.trim(),
+      if (tanggal != null && tanggal.trim().isNotEmpty)
+        'tanggal': tanggal.trim(),
+      if (snippet != null && snippet.trim().isNotEmpty)
+        'snippet': snippet.trim(),
       'is_published': isPublished,
     });
     return Map<String, dynamic>.from(res['data'] as Map);
@@ -444,8 +671,10 @@ class ApiService {
     final res = await _put('/api/admin/berita/$id', {
       'judul': judul.trim(),
       'isi_lengkap': isiLengkap.trim(),
-      if (tanggal != null && tanggal.trim().isNotEmpty) 'tanggal': tanggal.trim(),
-      if (snippet != null && snippet.trim().isNotEmpty) 'snippet': snippet.trim(),
+      if (tanggal != null && tanggal.trim().isNotEmpty)
+        'tanggal': tanggal.trim(),
+      if (snippet != null && snippet.trim().isNotEmpty)
+        'snippet': snippet.trim(),
       'is_published': isPublished,
     });
     return Map<String, dynamic>.from(res['data'] as Map);
@@ -465,7 +694,8 @@ class ApiService {
       'judul': judul.trim(),
       'waktu_label': waktuLabel.trim(),
       if (lokasi != null && lokasi.trim().isNotEmpty) 'lokasi': lokasi.trim(),
-      if (deskripsi != null && deskripsi.trim().isNotEmpty) 'deskripsi': deskripsi.trim(),
+      if (deskripsi != null && deskripsi.trim().isNotEmpty)
+        'deskripsi': deskripsi.trim(),
     });
     return Map<String, dynamic>.from(res['data'] as Map);
   }
