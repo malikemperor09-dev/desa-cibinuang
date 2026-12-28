@@ -286,6 +286,19 @@ class ApiService {
     );
   }
 
+  static Future<List<Map<String, dynamic>>> fetchUmkm({
+    bool includeInactive = false,
+    String? query,
+  }) async {
+    final params = <String, String>{};
+    if (includeInactive) params['all'] = '1';
+    if (query != null && query.trim().isNotEmpty) params['q'] = query.trim();
+    final res = await _get('/api/umkm', params);
+    return List<Map<String, dynamic>>.from(
+      (res['data'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+    );
+  }
+
   // ==================== PRIVACY-BY-DESIGN: LACAK LAPORAN / SURAT ====================
 
   static Future<Map<String, dynamic>> trackLaporan({
@@ -718,5 +731,159 @@ class ApiService {
 
   static Future<void> deleteAgenda(int id) async {
     await _delete('/api/admin/agenda/$id');
+  }
+
+  // ==================== ADMIN: PROFIL, LEMBAGA, UMKM & BACKUP ====================
+
+  static Future<Map<String, dynamic>> updateProfilDesa({
+    required String sejarah,
+    required String visi,
+    required String misi,
+    required String email,
+    required String telepon,
+    required String alamat,
+    List<Map<String, dynamic>>? statistik,
+  }) async {
+    final payload = <String, dynamic>{
+      'sejarah': sejarah.trim(),
+      'visi': visi.trim(),
+      'misi': misi.trim(),
+      'email': email.trim(),
+      'telepon': telepon.trim(),
+      'alamat': alamat.trim(),
+    };
+    if (statistik != null) payload['statistik'] = statistik;
+    final res = await _put('/api/admin/profil', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> createLembaga({
+    required String nama,
+    required String pimpinan,
+    required String deskripsi,
+    int urutan = 0,
+    List<Map<String, String>>? pengurus,
+  }) async {
+    final res = await _post('/api/admin/lembaga', {
+      'nama': nama.trim(),
+      'pimpinan': pimpinan.trim(),
+      'deskripsi': deskripsi.trim(),
+      'urutan': urutan,
+      if (pengurus != null) 'pengurus': pengurus,
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> updateLembaga({
+    required int id,
+    required String nama,
+    required String pimpinan,
+    required String deskripsi,
+    int urutan = 0,
+    List<Map<String, String>>? pengurus,
+  }) async {
+    final res = await _put('/api/admin/lembaga/$id', {
+      'nama': nama.trim(),
+      'pimpinan': pimpinan.trim(),
+      'deskripsi': deskripsi.trim(),
+      'urutan': urutan,
+      if (pengurus != null) 'pengurus': pengurus,
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<void> deleteLembaga(int id) async {
+    await _delete('/api/admin/lembaga/$id');
+  }
+
+  static Future<Map<String, dynamic>> createUmkm({
+    required String nama,
+    required String kategori,
+    required String pelakuUsaha,
+    required String lokasi,
+    required String deskripsi,
+    String infoUnggulan = '',
+    String kontakWa = '',
+    String? fotoUrl,
+    int urutan = 0,
+    bool aktif = true,
+    XFile? foto,
+  }) async {
+    final payload = <String, dynamic>{
+      'nama': nama.trim(),
+      'kategori': kategori.trim(),
+      'pelaku_usaha': pelakuUsaha.trim(),
+      'lokasi': lokasi.trim(),
+      'deskripsi': deskripsi.trim(),
+      'info_unggulan': infoUnggulan.trim(),
+      'kontak_wa': kontakWa.trim(),
+      'urutan': urutan,
+      'aktif': aktif ? 1 : 0,
+    };
+    if (fotoUrl != null && fotoUrl.trim().isNotEmpty) {
+      payload['foto_url'] = fotoUrl.trim();
+    }
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _post('/api/admin/umkm', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> updateUmkm({
+    required int id,
+    required String nama,
+    required String kategori,
+    required String pelakuUsaha,
+    required String lokasi,
+    required String deskripsi,
+    String infoUnggulan = '',
+    String kontakWa = '',
+    String? fotoUrl,
+    int urutan = 0,
+    bool aktif = true,
+    XFile? foto,
+  }) async {
+    final payload = <String, dynamic>{
+      'nama': nama.trim(),
+      'kategori': kategori.trim(),
+      'pelaku_usaha': pelakuUsaha.trim(),
+      'lokasi': lokasi.trim(),
+      'deskripsi': deskripsi.trim(),
+      'info_unggulan': infoUnggulan.trim(),
+      'kontak_wa': kontakWa.trim(),
+      'urutan': urutan,
+      'aktif': aktif ? 1 : 0,
+    };
+    if (fotoUrl != null) payload['foto_url'] = fotoUrl.trim();
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _put('/api/admin/umkm/$id', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<void> deleteUmkm(int id) async {
+    await _delete('/api/admin/umkm/$id');
+  }
+
+  static Future<void> changePassword({
+    required String oldPassword,
+    required String newPassword,
+  }) async {
+    await _post('/api/auth/change-password', {
+      'old_password': oldPassword,
+      'new_password': newPassword,
+    });
+  }
+
+  static Future<Map<String, dynamic>> fetchBackups() async {
+    final res = await _get('/api/admin/backups');
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> createBackupSnapshot() async {
+    final res = await _post('/api/admin/backups', {});
+    return Map<String, dynamic>.from(res['data'] as Map);
   }
 }

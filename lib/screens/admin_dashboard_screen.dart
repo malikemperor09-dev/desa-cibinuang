@@ -3,6 +3,7 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/admin_pemerintahan_tab.dart';
 import '../widgets/admin_qr_absensi_tab.dart';
+import '../widgets/admin_umkm_sistem_tabs.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
 
@@ -905,17 +906,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: AppTheme.cream,
+                  color: AppTheme.sageGreen,
                   borderRadius: BorderRadius.circular(AppTheme.radiusSm),
-                  border: Border.all(color: AppTheme.borderSubtle),
+                  border: Border.all(color: AppTheme.sageBorder),
                 ),
-                child: Text(
-                  'Akun Demo Pengujian:\n• Admin (Akses Penuh + Hapus): admin / admin123\n• Perangkat (Kelola Status & Konten): perangkat / 123456',
-                  style: AppTheme.body(
-                    size: 12,
-                    color: AppTheme.inkSecondary,
-                    height: 1.5,
-                  ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.shield_outlined,
+                      size: 18,
+                      color: AppTheme.forestGreen,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Akses terbatas untuk Administrator dan Perangkat Pemerintah Desa Cibinuang yang terdaftar.',
+                        style: AppTheme.caption(
+                          size: 12,
+                          color: AppTheme.forestGreen,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
                     ],
@@ -1151,9 +1164,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ('pengaduan', 'Pengaduan Warga', _pengaduanList.length, Icons.forum_outlined),
         ('pemerintahan', 'Struktur Pemerintahan', (_summary['total_pemerintahan'] as num?)?.toInt() ?? 0, Icons.account_balance_outlined),
         ('qr_absensi', 'QR & Rekap Absensi', _absensiList.length, Icons.qr_code_scanner_rounded),
+        ('umkm', 'Katalog UMKM Desa', (_summary['total_umkm'] as num?)?.toInt() ?? 0, Icons.storefront_outlined),
         ('berita', 'Publikasi Berita', _beritaList.length, Icons.newspaper_outlined),
         ('agenda', 'Agenda Kegiatan', _agendaList.length, Icons.event_note_outlined),
         ('absensi', 'Log Foto Presensi', _absensiList.length, Icons.badge_outlined),
+        ('sistem', 'Profil, Lembaga & Backup', (_summary['total_lembaga'] as num?)?.toInt() ?? 0, Icons.settings_suggest_outlined),
       ];
 
   Widget _buildDesktopSideNav() {
@@ -1304,12 +1319,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return AdminPemerintahanTab(onDataChanged: _loadAllData);
       case 'qr_absensi':
         return AdminQrAbsensiTab(onDataChanged: _loadAllData);
+      case 'umkm':
+        return AdminUmkmTab(onDataChanged: _loadAllData);
       case 'berita':
         return _buildBeritaTab();
       case 'agenda':
         return _buildAgendaTab();
       case 'absensi':
         return _buildAbsensiTab();
+      case 'sistem':
+        return AdminProfilSistemTab(onDataChanged: _loadAllData);
       default:
         return _buildSuratTab();
     }

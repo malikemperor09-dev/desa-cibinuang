@@ -207,6 +207,72 @@ class _MockHttpRequest implements HttpClientRequest {
         ]
       });
     }
+    if (p.endsWith('/api/umkm')) {
+      return _MockHttpResponse.json({
+        'data': [
+          {
+            'id': 1,
+            'nama': 'Rangginang & Ketempling Gurih Cibinuang',
+            'kategori': 'Olahan Pangan Tradisional',
+            'pelaku_usaha': 'Kelompok Wanita Tani (KWT) Fawase',
+            'lokasi': 'Kampung Cikopo, Desa Cibinuang',
+            'deskripsi': 'Camilan renyah khas Kuningan berbahan beras ketan.',
+            'info_unggulan': 'Kemasan 250g & 500g',
+            'kontak_wa': '(0232) 123456',
+            'foto_url': '',
+            'aktif': 1,
+          },
+          {
+            'id': 2,
+            'nama': 'Emping Melinjo & Gemblong Ketan Asli',
+            'kategori': 'Camilan Khas Kuningan',
+            'pelaku_usaha': 'Sentra Industri Rumahan Warga',
+            'lokasi': 'Dusun Kordon, Desa Cibinuang',
+            'deskripsi': 'Emping melinjo tumbuk tradisional.',
+            'info_unggulan': 'Produksi Harian',
+            'kontak_wa': '(0232) 123456',
+            'foto_url': '',
+            'aktif': 1,
+          },
+          {
+            'id': 3,
+            'nama': 'Aneka Keripik Pisang & Bayam',
+            'kategori': 'Olahan Hasil Pertanian',
+            'pelaku_usaha': 'UMKM Mitra BUMDes Masagi',
+            'lokasi': 'Desa Cibinuang',
+            'deskripsi': 'Keripik sayur dan umbi renyah.',
+            'info_unggulan': 'Kemasan Higienis',
+            'kontak_wa': '(0232) 123456',
+            'foto_url': '',
+            'aktif': 1,
+          },
+          {
+            'id': 4,
+            'nama': 'Beras Sawah Lereng Cibinuang',
+            'kategori': 'Komoditas Pertanian Desa',
+            'pelaku_usaha': 'Gapoktan Cibinuang',
+            'lokasi': 'Desa Cibinuang',
+            'deskripsi': 'Beras pulen hasil pengairan hulu sungai alami.',
+            'info_unggulan': 'Panen Petani Lokal',
+            'kontak_wa': '(0232) 123456',
+            'foto_url': '',
+            'aktif': 1,
+          },
+          {
+            'id': 5,
+            'nama': 'Tahu Segar & Kuliner Golono',
+            'kategori': 'Kuliner Harian',
+            'pelaku_usaha': 'Pengrajin Lokal',
+            'lokasi': 'Desa Cibinuang',
+            'deskripsi': 'Olahan kedelai bertekstur lembut.',
+            'info_unggulan': 'Segar Setiap Pagi',
+            'kontak_wa': '(0232) 123456',
+            'foto_url': '',
+            'aktif': 1,
+          },
+        ]
+      });
+    }
     if (p.endsWith('/api/surat')) {
       return _MockHttpResponse.json({
         'data': [

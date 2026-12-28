@@ -1,28 +1,50 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'common_widgets.dart';
 import 'scroll_motion.dart';
 
-/// Model data unit usaha warga Desa Cibinuang (berbasis profil ekonomi riil Desa Cibinuang, Kec. Kuningan).
+/// Model data unit usaha warga Desa Cibinuang (terhubung penuh ke tabel `umkm` di database backend).
 class UmkmProductItem {
+  final int? id;
   final String name;
   final String category;
   final String producer;
   final String location;
   final String description;
   final String highlightInfo;
+  final String contactWa;
   final String imageUrl;
 
   const UmkmProductItem({
+    this.id,
     required this.name,
     required this.category,
     required this.producer,
     required this.location,
     required this.description,
     required this.highlightInfo,
+    this.contactWa = '',
     required this.imageUrl,
   });
+
+  factory UmkmProductItem.fromApi(Map<String, dynamic> map) {
+    final rawFoto = map['foto_url']?.toString() ?? '';
+    return UmkmProductItem(
+      id: (map['id'] as num?)?.toInt(),
+      name: map['nama']?.toString() ?? '-',
+      category: map['kategori']?.toString() ?? 'UMKM Desa',
+      producer: map['pelaku_usaha']?.toString() ?? 'Warga Desa Cibinuang',
+      location: map['lokasi']?.toString() ?? 'Desa Cibinuang',
+      description: map['deskripsi']?.toString() ?? '',
+      highlightInfo: map['info_unggulan']?.toString().trim().isNotEmpty == true
+          ? map['info_unggulan'].toString()
+          : 'Produk Lokal Desa Cibinuang',
+      contactWa: map['kontak_wa']?.toString() ?? '',
+      imageUrl: ApiService.resolveImageUrl(rawFoto),
+    );
+  }
 }
 
 /// Seksi Katalog UMKM & Produk Unggulan Desa Cibinuang dengan Horizontal Scrolling terisolasi,
@@ -106,6 +128,9 @@ class UmkmCatalogSection extends StatefulWidget {
 
 class _UmkmCatalogSectionState extends State<UmkmCatalogSection> {
   late final ScrollController _scrollController;
+  List<UmkmProductItem> _items = [];
+  bool _isLoading = true;
+  String? _errorMessage;
   double _scrollProgress = 0.0;
   bool _canScrollLeft = false;
   bool _canScrollRight = true;
@@ -114,9 +139,31 @@ class _UmkmCatalogSectionState extends State<UmkmCatalogSection> {
   void initState() {
     super.initState();
     _scrollController = ScrollController()..addListener(_syncScrollMetrics);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncScrollMetrics();
+    _loadUmkmFromApi();
+  }
+
+  Future<void> _loadUmkmFromApi() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
     });
+    try {
+      final rows = await ApiService.fetchUmkm();
+      if (!mounted) return;
+      setState(() {
+        _items = rows.map(UmkmProductItem.fromApi).toList();
+        _isLoading = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncScrollMetrics();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.toString();
+        _isLoading = false;
+      });
+    }
   }
 
   void _syncScrollMetrics() {
@@ -238,7 +285,9 @@ class _UmkmCatalogSectionState extends State<UmkmCatalogSection> {
                     borderRadius: BorderRadius.circular(AppTheme.radiusSm),
                   ),
                   child: Text(
-                    'Informasi pemesanan & kemitraan UMKM dapat menghubungi Sekretariat BUMDes Masagi di Balai Desa Cibinuang: (0232) 123456.',
+                    item.contactWa.trim().isNotEmpty
+                        ? 'Informasi pemesanan & kemitraan UMKM dapat menghubungi: ${item.contactWa} atau Sekretariat BUMDes Masagi di Balai Desa Cibinuang.'
+                        : 'Informasi pemesanan & kemitraan UMKM dapat menghubungi Sekretariat BUMDes Masagi di Balai Desa Cibinuang: (0232) 123456.',
                     style: AppTheme.caption(
                       size: 12.5,
                       color: AppTheme.forestGreen,
@@ -341,104 +390,130 @@ class _UmkmCatalogSectionState extends State<UmkmCatalogSection> {
         ),
         const SizedBox(height: 26),
 
-        // Area Horizontal Scrolling terisolasi (tanpa scrollbar pengganggu & tanpa overflow halaman)
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final viewportWidth = constraints.maxWidth;
-            final basePad =
-                viewportWidth >= 1024 ? 36.0 : (viewportWidth >= 640 ? 24.0 : 16.0);
-            final centeredMargin = viewportWidth > AppTheme.maxContentWidth
-                ? ((viewportWidth - AppTheme.maxContentWidth) / 2) + basePad
-                : basePad;
+        if (_isLoading)
+          const ContentContainer(
+            child: LoadingStatePanel(
+              label: 'Memuat katalog UMKM Desa Cibinuang dari server...',
+            ),
+          )
+        else if (_errorMessage != null)
+          ContentContainer(
+            child: ApiErrorPanel(
+              message: _errorMessage!,
+              onRetry: _loadUmkmFromApi,
+            ),
+          )
+        else if (_items.isEmpty)
+          const ContentContainer(
+            child: EmptyStatePanel(
+              icon: Icons.storefront_outlined,
+              title: 'Belum Ada Data Katalog UMKM',
+              subtitle:
+                  'Administrator desa belum menambahkan produk UMKM pada database.',
+            ),
+          )
+        else ...[
+          // Area Horizontal Scrolling terisolasi (tanpa scrollbar pengganggu & tanpa overflow halaman)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final viewportWidth = constraints.maxWidth;
+              final basePad = viewportWidth >= 1024
+                  ? 36.0
+                  : (viewportWidth >= 640 ? 24.0 : 16.0);
+              final centeredMargin = viewportWidth > AppTheme.maxContentWidth
+                  ? ((viewportWidth - AppTheme.maxContentWidth) / 2) + basePad
+                  : basePad;
 
-            return Listener(
-              onPointerSignal: _handlePointerSignal,
-              child: SizedBox(
-                height: trackHeight,
-                width: viewportWidth,
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context).copyWith(
-                    scrollbars: false,
-                    dragDevices: const {
-                      PointerDeviceKind.touch,
-                      PointerDeviceKind.mouse,
-                      PointerDeviceKind.trackpad,
-                      PointerDeviceKind.stylus,
-                    },
-                  ),
-                  child: ListView.separated(
-                    controller: _scrollController,
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: centeredMargin,
-                      vertical: 10,
+              return Listener(
+                onPointerSignal: _handlePointerSignal,
+                child: SizedBox(
+                  height: trackHeight,
+                  width: viewportWidth,
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      scrollbars: false,
+                      dragDevices: const {
+                        PointerDeviceKind.touch,
+                        PointerDeviceKind.mouse,
+                        PointerDeviceKind.trackpad,
+                        PointerDeviceKind.stylus,
+                      },
                     ),
-                    itemCount: UmkmCatalogSection.catalogItems.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 20),
-                    itemBuilder: (context, index) {
-                      final item = UmkmCatalogSection.catalogItems[index];
-                      return ScrollReveal(
-                        delay: Duration(milliseconds: 70 * (index.clamp(0, 4))),
-                        direction: RevealDirection.subtleScale,
-                        distance: 16,
-                        child: _UmkmInteractive3DCard(
-                          item: item,
-                          width: cardWidth,
-                          onTap: () => _showUmkmDetailDialog(context, item),
-                        ),
-                      );
-                    },
+                    child: ListView.separated(
+                      controller: _scrollController,
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: centeredMargin,
+                        vertical: 10,
+                      ),
+                      itemCount: _items.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 20),
+                      itemBuilder: (context, index) {
+                        final item = _items[index];
+                        return ScrollReveal(
+                          delay:
+                              Duration(milliseconds: 70 * (index.clamp(0, 4))),
+                          direction: RevealDirection.subtleScale,
+                          distance: 16,
+                          child: _UmkmInteractive3DCard(
+                            item: item,
+                            width: cardWidth,
+                            onTap: () => _showUmkmDetailDialog(context, item),
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ),
-              ),
-            );
-          },
-        ),
+              );
+            },
+          ),
 
-        const SizedBox(height: 16),
+          const SizedBox(height: 16),
 
-        // Indikator posisi scroll halus + petunjuk geser
-        ContentContainer(
-          child: Row(
-            children: [
-              SizedBox(
-                width: isMobile ? 110 : 160,
-                height: 3,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
-                  child: Stack(
-                    children: [
-                      Container(color: AppTheme.borderSubtle),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FractionallySizedBox(
-                          widthFactor:
-                              (0.25 + (_scrollProgress * 0.75)).clamp(0.25, 1.0),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 160),
-                            color: AppTheme.forestGreen,
+          // Indikator posisi scroll halus + petunjuk geser
+          ContentContainer(
+            child: Row(
+              children: [
+                SizedBox(
+                  width: isMobile ? 110 : 160,
+                  height: 3,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: Stack(
+                      children: [
+                        Container(color: AppTheme.borderSubtle),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            widthFactor:
+                                (0.25 + (_scrollProgress * 0.75)).clamp(0.25, 1.0),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              color: AppTheme.forestGreen,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  isDesktop
-                      ? 'Gunakan tombol panah, trackpad, atau tarik kartu untuk menjelajahi produk warga'
-                      : 'Geser ke samping untuk melihat produk UMKM lainnya',
-                  style: AppTheme.caption(size: 12, color: AppTheme.inkMuted),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    isDesktop
+                        ? 'Gunakan tombol panah, trackpad, atau tarik kartu untuk menjelajahi produk warga'
+                        : 'Geser ke samping untuk melihat produk UMKM lainnya',
+                    style: AppTheme.caption(size: 12, color: AppTheme.inkMuted),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
+        ],
       ],
     );
   }

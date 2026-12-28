@@ -1,12 +1,12 @@
 {
-    "name": "desa_cibinuang_app",
-    "short_name": "desa_cibinuang_app",
-    "start_url": ".",
+    "name": "Pemerintah Desa Cibinuang — Sistem Informasi & Pelayanan Publik",
+    "short_name": "Desa Cibinuang",
+    "start_url": "/",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#F8F7F2",
+    "theme_color": "#173F35",
+    "description": "Sistem Informasi dan Pelayanan Publik Terpadu Pemerintah Desa Cibinuang, Kecamatan Kuningan, Kabupaten Kuningan, Jawa Barat.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

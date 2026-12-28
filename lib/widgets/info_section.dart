@@ -217,6 +217,7 @@ class _InfoSectionState extends State<InfoSection> {
     final date = item['tanggal']?.toString() ?? '-';
     final snippet = item['snippet']?.toString() ?? '';
     final fullStory = item['isi_lengkap']?.toString() ?? '';
+    final customGambar = ApiService.resolveImageUrl(item['gambar_url']?.toString());
 
     return Material(
       color: AppTheme.white,
@@ -247,7 +248,9 @@ class _InfoSectionState extends State<InfoSection> {
                       height: 224,
                       width: double.infinity,
                       child: Image.network(
-                        AppTheme.communityPhotoUrl,
+                        customGambar.isNotEmpty
+                            ? customGambar
+                            : AppTheme.communityPhotoUrl,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => Container(
                           color: AppTheme.forestGreen,

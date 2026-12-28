@@ -144,6 +144,24 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_absensi_qr_session ON absensi(qr_session_id, user_id);
     CREATE INDEX IF NOT EXISTS idx_absensi_tanggal ON absensi(tanggal);
     CREATE INDEX IF NOT EXISTS idx_status_harian_tgl ON absensi_status_harian(tanggal, user_id);
+
+    CREATE TABLE IF NOT EXISTS umkm (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nama TEXT NOT NULL,
+      kategori TEXT NOT NULL,
+      pelaku_usaha TEXT NOT NULL,
+      lokasi TEXT NOT NULL DEFAULT 'Desa Cibinuang',
+      deskripsi TEXT NOT NULL,
+      info_unggulan TEXT DEFAULT '',
+      kontak_wa TEXT DEFAULT '',
+      foto_url TEXT,
+      urutan INTEGER NOT NULL DEFAULT 0,
+      aktif INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_umkm_aktif ON umkm(aktif, urutan);
   `);
 }
 
@@ -321,6 +339,53 @@ function closeDb() {
   }
 }
 
+function createDatabaseBackup(reason = 'manual') {
+  const db = getDb();
+  if (config.dbPath === ':memory:') {
+    return {
+      filename: 'memory-snapshot.db',
+      fullPath: ':memory:',
+      sizeBytes: 0,
+      createdAt: new Date().toISOString(),
+      reason,
+    };
+  }
+  ensureDir(config.backupDir);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const safeReason = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]/g, '');
+  const filename = `desa_cibinuang_${safeReason}_${ts}.db`;
+  const destPath = path.resolve(config.backupDir, filename);
+  const escapedPath = destPath.replace(/'/g, "''");
+  // SQLite online consistent snapshot without locking active WAL readers
+  db.exec(`VACUUM INTO '${escapedPath}'`);
+  const stat = fs.statSync(destPath);
+  return {
+    filename,
+    fullPath: destPath,
+    sizeBytes: stat.size,
+    createdAt: new Date().toISOString(),
+    reason: safeReason,
+  };
+}
+
+function listDatabaseBackups() {
+  if (!fs.existsSync(config.backupDir)) return [];
+  return fs
+    .readdirSync(config.backupDir)
+    .filter((f) => f.endsWith('.db'))
+    .map((filename) => {
+      const fullPath = path.resolve(config.backupDir, filename);
+      const stat = fs.statSync(fullPath);
+      return {
+        filename,
+        size_bytes: stat.size,
+        size_kb: Math.round((stat.size / 1024) * 10) / 10,
+        created_at: stat.mtime.toISOString(),
+      };
+    })
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+}
+
 module.exports = {
   getDb,
   closeDb,
@@ -328,4 +393,6 @@ module.exports = {
   runMigrations,
   generateSecurePin,
   generateSecureReferenceCode,
+  createDatabaseBackup,
+  listDatabaseBackups,
 };

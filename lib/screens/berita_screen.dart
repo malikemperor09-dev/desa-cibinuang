@@ -209,6 +209,7 @@ class _BeritaScreenState extends State<BeritaScreen> {
     final date = item['tanggal']?.toString() ?? '-';
     final snippet = item['snippet']?.toString() ?? '';
     final fullStory = item['isi_lengkap']?.toString() ?? '';
+    final customGambar = ApiService.resolveImageUrl(item['gambar_url']?.toString());
 
     final imageWidget = ClipRRect(
       borderRadius: isDesktop
@@ -222,7 +223,7 @@ class _BeritaScreenState extends State<BeritaScreen> {
         height: isDesktop ? 290 : 200,
         width: double.infinity,
         child: Image.network(
-          AppTheme.communityPhotoUrl,
+          customGambar.isNotEmpty ? customGambar : AppTheme.communityPhotoUrl,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => Container(
             color: AppTheme.forestGreen,

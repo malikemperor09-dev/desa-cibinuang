@@ -6,9 +6,14 @@ const {
   getDb,
   generateSecurePin,
   generateSecureReferenceCode,
+  createDatabaseBackup,
+  listDatabaseBackups,
 } = require('./db');
-const { verifyPassword, signToken, extractBearerUser } = require('./auth');
+const { hashPassword, verifyPassword, signToken, extractBearerUser } = require('./auth');
 const {
+  setCorsHeaders,
+  checkRateLimit,
+  getClientIp,
   sendJson,
   sendError,
   parseRequestBody,
@@ -515,9 +520,37 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { success: true, data: rows });
   }
 
+  // Public UMKM catalog (active items ordered by `urutan`, or `?all=1` for authenticated admin/perangkat)
+  if (method === 'GET' && pathname === '/api/umkm') {
+    const includeInactive =
+      url.searchParams.get('all') === '1' && Boolean(extractBearerUser(req));
+    const search = (url.searchParams.get('q') || '').trim();
+    const where = [];
+    const params = [];
+    if (!includeInactive) where.push('aktif = 1');
+    if (search) {
+      where.push('(nama LIKE ? OR kategori LIKE ? OR pelaku_usaha LIKE ? OR deskripsi LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = db
+      .prepare(`SELECT * FROM umkm ${whereSql} ORDER BY urutan ASC, id ASC`)
+      .all(...params);
+    return sendJson(res, 200, { success: true, data: rows });
+  }
+
   // ==================== PRIVACY-BY-DESIGN: PUBLIC TRACKING ENDPOINT ====================
   // Citizen provides `kode_referensi` + `verifikasi` (6-digit PIN OR last 4 digits of NIK/WhatsApp)
   if (method === 'POST' && pathname === '/api/lacak') {
+    const clientIp = getClientIp(req);
+    const rl = checkRateLimit(`lacak:${clientIp}`, 20, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      return sendError(
+        res,
+        429,
+        `Terlalu banyak percobaan pelacakan. Silakan coba lagi dalam ${rl.retryAfterSec} detik.`
+      );
+    }
     const { fields } = await parseRequestBody(req);
     const kode = String(fields.kode_referensi || fields.kode || '')
       .trim()
@@ -655,6 +688,14 @@ async function handleRequest(req, res) {
   }
 
   if (method === 'POST' && pathname === '/api/surat') {
+    const rl = checkRateLimit(`surat:${getClientIp(req)}`, 12, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      return sendError(
+        res,
+        429,
+        `Batas pengiriman permohonan tercapai. Silakan tunggu ${rl.retryAfterSec} detik.`
+      );
+    }
     const { fields } = await parseRequestBody(req);
     const jenisSurat = String(fields.jenis_surat || '').trim();
     const namaLengkap = String(fields.nama_lengkap || '').trim();
@@ -781,6 +822,14 @@ async function handleRequest(req, res) {
   }
 
   if (method === 'POST' && pathname === '/api/pengaduan') {
+    const rl = checkRateLimit(`pengaduan:${getClientIp(req)}`, 12, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      return sendError(
+        res,
+        429,
+        `Batas pengiriman pengaduan tercapai. Silakan tunggu ${rl.retryAfterSec} detik.`
+      );
+    }
     const { fields, files } = await parseRequestBody(req);
     const kategori = String(fields.kategori || '').trim();
     const pesan = String(fields.pesan || '').trim();
@@ -849,6 +898,14 @@ async function handleRequest(req, res) {
 
   // ==================== AUTH ====================
   if (method === 'POST' && pathname === '/api/auth/login') {
+    const rl = checkRateLimit(`login:${getClientIp(req)}`, 10, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      return sendError(
+        res,
+        429,
+        `Terlalu banyak percobaan login gagal. Coba kembali dalam ${rl.retryAfterSec} detik.`
+      );
+    }
     const { fields } = await parseRequestBody(req);
     const username = String(fields.username || '').trim();
     const password = String(fields.password || '');
@@ -901,6 +958,31 @@ async function handleRequest(req, res) {
       .get(authUser.sub);
     if (!user) return sendError(res, 404, 'User tidak ditemukan.');
     return sendJson(res, 200, { success: true, data: { user, office: config.office } });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/change-password') {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const { fields } = await parseRequestBody(req);
+    const oldPassword = String(fields.old_password || '');
+    const newPassword = String(fields.new_password || '');
+    if (!oldPassword || !newPassword) {
+      return sendError(res, 400, 'Kata sandi lama dan kata sandi baru wajib diisi.');
+    }
+    if (newPassword.length < 8) {
+      return sendError(res, 400, 'Kata sandi baru minimal harus 8 karakter.');
+    }
+    const dbUser = db.prepare('SELECT * FROM users WHERE id = ?').get(authUser.sub);
+    if (!dbUser || !verifyPassword(oldPassword, dbUser.password_hash)) {
+      return sendError(res, 401, 'Kata sandi lama tidak sesuai.');
+    }
+    db.prepare(
+      "UPDATE users SET password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?"
+    ).run(hashPassword(newPassword), dbUser.id);
+    return sendJson(res, 200, {
+      success: true,
+      message: 'Kata sandi akun berhasil diperbarui.',
+    });
   }
 
   // ==================== QR CODE ABSENSI (PERANGKAT SCAN & ADMIN SESSION MGMT) ====================
@@ -1728,6 +1810,8 @@ async function handleRequest(req, res) {
       total_agenda: db.prepare('SELECT COUNT(*) AS c FROM agenda').get().c,
       total_absensi: db.prepare('SELECT COUNT(*) AS c FROM absensi').get().c,
       total_pemerintahan: db.prepare('SELECT COUNT(*) AS c FROM pemerintahan').get().c,
+      total_lembaga: db.prepare('SELECT COUNT(*) AS c FROM lembaga').get().c,
+      total_umkm: db.prepare('SELECT COUNT(*) AS c FROM umkm').get().c,
       qr_session_active: Boolean(activeQr),
     };
     return sendJson(res, 200, { success: true, data: summary });
@@ -2264,6 +2348,204 @@ async function handleRequest(req, res) {
       }
       return sendJson(res, 200, { success: true, message: 'Lembaga dihapus.' });
     }
+  }
+
+  // ==================== KATALOG UMKM FULL CRUD (ADMIN / PERANGKAT) ====================
+  if (method === 'POST' && pathname === '/api/admin/umkm') {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const { fields, files } = await parseRequestBody(req);
+    const nama = String(fields.nama || '').trim();
+    const kategori = String(fields.kategori || '').trim();
+    const pelakuUsaha = String(fields.pelaku_usaha || '').trim();
+    const lokasi = String(fields.lokasi || 'Desa Cibinuang').trim();
+    const deskripsi = String(fields.deskripsi || '').trim();
+    const infoUnggulan = String(fields.info_unggulan || '').trim();
+    const kontakWa = String(fields.kontak_wa || '').trim();
+    const urutan = Number.isFinite(Number(fields.urutan)) ? Number(fields.urutan) : 0;
+    const aktif =
+      fields.aktif === false || fields.aktif === 0 || fields.aktif === '0' ? 0 : 1;
+
+    if (!nama || !kategori || !pelakuUsaha || !deskripsi) {
+      return sendError(
+        res,
+        400,
+        'Nama produk, kategori, pelaku usaha, dan deskripsi UMKM wajib diisi.'
+      );
+    }
+
+    const uploadedFoto = parseFotoFromRequest(fields, files, 'umkm');
+    const fotoUrl =
+      uploadedFoto ||
+      (fields.foto_url && String(fields.foto_url).trim()
+        ? String(fields.foto_url).trim()
+        : null);
+    const waktuStr = nowLocalIso();
+
+    const info = db
+      .prepare(`
+        INSERT INTO umkm (
+          nama, kategori, pelaku_usaha, lokasi, deskripsi, info_unggulan,
+          kontak_wa, foto_url, urutan, aktif, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        nama,
+        kategori,
+        pelakuUsaha,
+        lokasi,
+        deskripsi,
+        infoUnggulan,
+        kontakWa,
+        fotoUrl,
+        urutan,
+        aktif,
+        waktuStr,
+        waktuStr
+      );
+
+    const created = db.prepare('SELECT * FROM umkm WHERE id = ?').get(info.lastInsertRowid);
+    return sendJson(res, 201, {
+      success: true,
+      message: 'Produk UMKM berhasil ditambahkan.',
+      data: created,
+    });
+  }
+
+  const adminUmkmMatch = pathname.match(/^\/api\/admin\/umkm\/(\d+)$/);
+  if (adminUmkmMatch) {
+    const id = Number(adminUmkmMatch[1]);
+    if (method === 'PUT' || method === 'PATCH') {
+      const authUser = requireAuth(req, res);
+      if (!authUser) return;
+      const existing = db.prepare('SELECT * FROM umkm WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Data UMKM tidak ditemukan.');
+
+      const { fields, files } = await parseRequestBody(req);
+      let nextFoto = existing.foto_url;
+      const uploadedFoto = parseFotoFromRequest(fields, files, 'umkm');
+      if (uploadedFoto) {
+        deleteUploadedFile(existing.foto_url);
+        nextFoto = uploadedFoto;
+      } else if (fields.foto_url !== undefined) {
+        nextFoto = String(fields.foto_url).trim() || null;
+      }
+
+      const nextNama = fields.nama !== undefined ? String(fields.nama).trim() : existing.nama;
+      const nextKategori =
+        fields.kategori !== undefined ? String(fields.kategori).trim() : existing.kategori;
+      const nextPelaku =
+        fields.pelaku_usaha !== undefined
+          ? String(fields.pelaku_usaha).trim()
+          : existing.pelaku_usaha;
+      const nextDeskripsi =
+        fields.deskripsi !== undefined
+          ? String(fields.deskripsi).trim()
+          : existing.deskripsi;
+      if (!nextNama || !nextKategori || !nextPelaku || !nextDeskripsi) {
+        return sendError(res, 400, 'Field wajib UMKM tidak boleh kosong.');
+      }
+
+      db.prepare(`
+        UPDATE umkm
+        SET nama = ?, kategori = ?, pelaku_usaha = ?, lokasi = ?, deskripsi = ?,
+            info_unggulan = ?, kontak_wa = ?, foto_url = ?, urutan = ?, aktif = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        nextNama,
+        nextKategori,
+        nextPelaku,
+        fields.lokasi !== undefined ? String(fields.lokasi).trim() : existing.lokasi,
+        nextDeskripsi,
+        fields.info_unggulan !== undefined
+            ? String(fields.info_unggulan).trim()
+            : existing.info_unggulan,
+        fields.kontak_wa !== undefined ? String(fields.kontak_wa).trim() : existing.kontak_wa,
+        nextFoto,
+        fields.urutan !== undefined ? Number(fields.urutan) : existing.urutan,
+        fields.aktif !== undefined
+            ? fields.aktif === false || fields.aktif === 0 || fields.aktif === '0'
+              ? 0
+              : 1
+            : existing.aktif,
+        nowLocalIso(),
+        id
+      );
+
+      const updated = db.prepare('SELECT * FROM umkm WHERE id = ?').get(id);
+      return sendJson(res, 200, {
+        success: true,
+        message: 'Data UMKM diperbarui.',
+        data: updated,
+      });
+    }
+
+    if (method === 'DELETE') {
+      const admin = requireAdmin(req, res);
+      if (!admin) return;
+      const existing = db.prepare('SELECT foto_url FROM umkm WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Data UMKM tidak ditemukan.');
+      db.prepare('DELETE FROM umkm WHERE id = ?').run(id);
+      deleteUploadedFile(existing.foto_url);
+      return sendJson(res, 200, { success: true, message: 'Data UMKM dihapus.' });
+    }
+  }
+
+  // ==================== DATABASE BACKUP & SNAPSHOT (ADMIN ONLY) ====================
+  if (method === 'GET' && pathname === '/api/admin/backups') {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    return sendJson(res, 200, {
+      success: true,
+      data: {
+        backups: listDatabaseBackups(),
+        db_engine: 'SQLite 3 (WAL Mode)',
+      },
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/backups') {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const snap = createDatabaseBackup('admin_snapshot');
+    return sendJson(res, 201, {
+      success: true,
+      message: `Snapshot cadangan database berhasil dibuat (${snap.filename}).`,
+      data: {
+        filename: snap.filename,
+        size_bytes: snap.sizeBytes,
+        created_at: snap.createdAt,
+      },
+    });
+  }
+
+  const downloadBackupMatch = pathname.match(/^\/api\/admin\/backups\/([^/]+)$/);
+  if (method === 'GET' && downloadBackupMatch) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const rawName = decodeURIComponent(downloadBackupMatch[1]);
+    const safeBase = path.basename(rawName);
+    if (safeBase !== rawName || !safeBase.endsWith('.db')) {
+      return sendError(res, 400, 'Nama file backup tidak valid.');
+    }
+    const target = path.resolve(config.backupDir, safeBase);
+    const root = path.resolve(config.backupDir);
+    if (!target.startsWith(root + path.sep) || !fs.existsSync(target)) {
+      return sendError(res, 404, 'File backup tidak ditemukan.');
+    }
+    const stat = fs.statSync(target);
+    setCorsHeaders(res);
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${safeBase}"`,
+      'Content-Length': stat.size,
+      'X-Content-Type-Options': 'nosniff',
+    });
+    fs.createReadStream(target).pipe(res);
+    return;
   }
 
   return sendError(res, 404, `Endpoint ${method} ${pathname} tidak ditemukan.`);

@@ -252,58 +252,104 @@ function seedDatabase(db = getDb()) {
     );
   }
 
-  // 8. Pengajuan Surat Awal
-  const suratCount = db.prepare('SELECT COUNT(*) AS c FROM pengajuan_surat').get().c;
-  if (suratCount === 0) {
-    const insertSurat = db.prepare(`
-      INSERT INTO pengajuan_surat (kode_surat, jenis_surat, nama_lengkap, nik, no_wa, keperluan, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  // 8. Katalog UMKM Desa Cibinuang (Data potensi ekonomi riil binaan KWT & BUMDes Masagi)
+  const umkmCount = db.prepare('SELECT COUNT(*) AS c FROM umkm').get().c;
+  if (umkmCount === 0) {
+    const insertUmkm = db.prepare(`
+      INSERT INTO umkm (
+        nama, kategori, pelaku_usaha, lokasi, deskripsi, info_unggulan, kontak_wa, foto_url, urutan, aktif
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `);
-    insertSurat.run(
-      'SRT-2026-001',
-      'Surat Keterangan Domisili',
-      'Hendra Gunawan',
-      '3208011205900001',
-      '081234567890',
-      'Persyaratan administrasi perbankan',
-      'Siap',
-      '2026-10-16 09:00:00'
+    insertUmkm.run(
+      'Rangginang & Ketempling Gurih Cibinuang',
+      'Olahan Pangan Tradisional',
+      'Kelompok Wanita Tani (KWT) Fawase',
+      'Kampung Cikopo, Desa Cibinuang',
+      'Camilan renyah khas Kuningan berbahan beras ketan dan singkong pilihan hasil kebun warga dengan bumbu rempah alami tanpa pengawet.',
+      'Kemasan 250g & 500g • Binaan KWT Desa',
+      '(0232) 123456',
+      'https://images.unsplash.com/photo-1599490659213-e2b9527bd087?auto=format&fit=crop&w=900&q=80',
+      1
     );
-    insertSurat.run(
-      'SRT-2026-005',
-      'Surat Keterangan Usaha (SKU)',
-      'Siti Aminah',
-      '3208015403880002',
-      '081398765432',
-      'Pengajuan modal usaha warung sembako',
-      'Proses',
-      '2026-10-18 10:30:00'
+    insertUmkm.run(
+      'Emping Melinjo & Gemblong Ketan Asli',
+      'Camilan Khas Kuningan',
+      'Sentra Industri Rumahan Warga',
+      'Dusun Kordon, Desa Cibinuang',
+      'Emping melinjo tumbuk tradisional dan olahan gemblong bercita rasa gurih-manis yang diproduksi harian oleh perajin rumahan.',
+      'Produksi Harian • Siap Kirim Luar Kota',
+      '(0232) 123456',
+      'https://images.unsplash.com/photo-1604908176997-125f25cc6f3d?auto=format&fit=crop&w=900&q=80',
+      2
+    );
+    insertUmkm.run(
+      'Aneka Keripik Pisang, Singkong & Bayam',
+      'Olahan Hasil Pertanian',
+      'UMKM Mitra BUMDes Masagi',
+      'Desa Cibinuang, Kec. Kuningan',
+      'Pemanfaatan panen pekarangan dan ladang petani lokal menjadi keripik sayur serta umbi renyah bernilai ekonomi keluarga.',
+      'Bahan Pertanian Lokal • Kemasan Higienis',
+      '(0232) 123456',
+      'https://images.unsplash.com/photo-1621447504864-d8686e12698c?auto=format&fit=crop&w=900&q=80',
+      3
+    );
+    insertUmkm.run(
+      'Tahu Segar & Kuliner Golono Khas Kuningan',
+      'Kuliner & Pangan Harian',
+      'Pengrajin Tahu & Kuliner Lokal',
+      'Blok Pasar & Pemukiman Cibinuang',
+      'Olahan kedelai bertekstur lembut serta sajian golono ampas tahu berbumbu tradisional yang menjadi ikon kuliner merakyat Kuningan.',
+      'Segar Setiap Pagi • Bahan Kedelai Pilihan',
+      '(0232) 123456',
+      'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=900&q=80',
+      4
+    );
+    insertUmkm.run(
+      'Beras Sawah & Hasil Kebun Lereng Cibinuang',
+      'Komoditas Pertanian Desa',
+      'Gabungan Kelompok Tani Cibinuang',
+      'Lahan Sawah & Perbukitan Cibinuang',
+      'Beras pulen hasil pengairan hulu sungai alami serta hasil bumi musiman yang dipasarkan langsung dari petani Desa Cibinuang.',
+      'Panen Petani Lokal • Mitra BUMDes Masagi',
+      '(0232) 123456',
+      'https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=900&q=80',
+      5
+    );
+    insertUmkm.run(
+      'Olahan Pempek Ikan & Cuko Rumahan',
+      'Kuliner Rumahan',
+      'Usaha Kuliner Ibu Rumah Tangga',
+      'Kampung Cikopo, Desa Cibinuang',
+      'Inovasi produk olahan ikan segar dengan kuah cuko gula aren kental dalam kemasan vakum praktis untuk pemesanan dalam dan luar daerah.',
+      'Tersedia Kemasan Vakum • Pemesanan Online',
+      '(0232) 123456',
+      'https://images.unsplash.com/photo-1565557623262-b51c2513a641?auto=format&fit=crop&w=900&q=80',
+      6
     );
   }
 
-  // 9. Pengaduan Awal
-  const pengaduanCount = db.prepare('SELECT COUNT(*) AS c FROM pengaduan').get().c;
-  if (pengaduanCount === 0) {
-    const insertPengaduan = db.prepare(`
-      INSERT INTO pengaduan (kode_laporan, kategori, pesan, nama_pelapor, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    insertPengaduan.run(
-      'LPR-2026-012',
-      'Infrastruktur Jalan Desa',
-      'Mohon perbaikan lampu penerangan jalan di RT 02/05 yang padam.',
-      'Warga RT 02/05',
-      'Ditindaklanjuti',
-      '2026-10-17 08:15:00'
-    );
-    insertPengaduan.run(
-      'LPR-2026-015',
-      'Kebersihan Lingkungan',
-      'Pembersihan saluran air di blok dusun kordon menjelang musim hujan.',
-      'Warga Dusun Kordon',
-      'Diproses',
-      '2026-10-18 14:20:00'
-    );
+  // PENTING (Production Clean Data Policy):
+  // Jangan pernah mengisi pengajuan_surat atau pengaduan masyarakat dengan NIK / nomor telepon warga fiktif
+  // secara default di production! Database surat & pengaduan dimulai bersih (0 data fiktif) dan hanya diisi
+  // oleh pengajuan nyata warga (kecuali SEED_SAMPLE_CITIZENS=true secara eksplisit untuk pengujian lokal).
+  if (config.seedSampleCitizens) {
+    const suratCount = db.prepare('SELECT COUNT(*) AS c FROM pengajuan_surat').get().c;
+    if (suratCount === 0) {
+      const insertSurat = db.prepare(`
+        INSERT INTO pengajuan_surat (kode_surat, jenis_surat, nama_lengkap, nik, no_wa, keperluan, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insertSurat.run(
+        'SRT-2026-001',
+        'Surat Keterangan Domisili',
+        'Contoh Pemohon Uji',
+        '3208000000000001',
+        '080000000001',
+        'Pengujian sistem',
+        'Siap',
+        '2026-10-16 09:00:00'
+      );
+    }
   }
 }
 

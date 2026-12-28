@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/api_service.dart';
+import '../services/location_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
@@ -40,10 +41,10 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
   String _jabatanPerangkat =
       ApiService.currentUser?['jabatan']?.toString() ?? '';
 
-  // Koordinat acuan Balai Desa Cibinuang (untuk metode GPS + Swafoto)
-  double _officeLat = -6.9978426;
-  double _officeLng = 108.4732955;
+  // Koordinat acuan Balai Desa Cibinuang & Koordinat GPS aktual perangkat
   String _officeName = 'Balai Desa Cibinuang';
+  double? _deviceLat;
+  double? _deviceLng;
 
   // Data Absensi GPS
   XFile? _photoFile;
@@ -58,8 +59,6 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     super.initState();
     final office = ApiService.officeConfig;
     if (office != null) {
-      _officeLat = (office['lat'] as num?)?.toDouble() ?? _officeLat;
-      _officeLng = (office['lng'] as num?)?.toDouble() ?? _officeLng;
       _officeName = office['name']?.toString() ?? _officeName;
     }
     if (_isLoggedIn) {
@@ -124,8 +123,6 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
         _namaPerangkat = user['full_name']?.toString() ?? '';
         _jabatanPerangkat = user['jabatan']?.toString() ?? '';
         if (office != null) {
-          _officeLat = (office['lat'] as num?)?.toDouble() ?? _officeLat;
-          _officeLng = (office['lng'] as num?)?.toDouble() ?? _officeLng;
           _officeName = office['name']?.toString() ?? _officeName;
         }
       });
@@ -265,17 +262,20 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     }
   }
 
-  // ==================== METODE LEGACY: GPS + SWAFOTO ====================
+  // ==================== METODE LEGACY: GPS NYATA PERANGKAT + SWAFOTO ====================
   Future<void> _verifyLocation() async {
     setState(() {
       _isCheckingLocation = true;
-      _locationStatus = 'Memverifikasi koordinat GPS ke server...';
+      _locationStatus = 'Membaca koordinat GPS perangkat & memvalidasi ke server...';
     });
 
     try {
+      final pos = await DeviceLocationService.getCurrentPosition();
+      _deviceLat = pos.latitude;
+      _deviceLng = pos.longitude;
       final result = await ApiService.verifyLocation(
-        latitude: _officeLat,
-        longitude: _officeLng,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
       );
       if (!mounted) return;
       setState(() {
@@ -322,11 +322,11 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
   }
 
   Future<void> _submitGpsAbsensi(String jenisAbsen) async {
-    if (!_isLocationValid) {
+    if (!_isLocationValid || _deviceLat == null || _deviceLng == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content:
-              Text('Silakan verifikasi lokasi kantor desa terlebih dahulu!'),
+              Text('Silakan verifikasi lokasi GPS perangkat Anda terlebih dahulu!'),
           backgroundColor: AppTheme.statusWarning,
         ),
       );
@@ -348,8 +348,8 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     try {
       final created = await ApiService.submitAbsensi(
         jenis: jenisAbsen,
-        latitude: _officeLat,
-        longitude: _officeLng,
+        latitude: _deviceLat!,
+        longitude: _deviceLng!,
         foto: _photoFile!,
       );
       if (!mounted) return;
@@ -554,18 +554,30 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: AppTheme.cream,
+                          color: AppTheme.sageGreen,
                           borderRadius:
                               BorderRadius.circular(AppTheme.radiusSm),
-                          border: Border.all(color: AppTheme.borderSubtle),
+                          border: Border.all(color: AppTheme.sageBorder),
                         ),
-                        child: Text(
-                          'Akun Perangkat Desa:\n• Sekdes: perangkat / 123456\n• Kaur Keuangan: kaur_keuangan / 123456\n• Kepala Desa (Admin): admin / admin123',
-                          style: AppTheme.caption(
-                            size: 12,
-                            color: AppTheme.inkSecondary,
-                            height: 1.5,
-                          ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.verified_user_outlined,
+                              size: 18,
+                              color: AppTheme.forestGreen,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Gunakan akun resmi perangkat desa Anda. Hubungi Administrator Balai Desa apabila membutuhkan reset kata sandi.',
+                                style: AppTheme.caption(
+                                  size: 12,
+                                  color: AppTheme.forestGreen,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],

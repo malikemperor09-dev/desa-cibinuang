@@ -106,6 +106,10 @@ describe('Desa Cibinuang Backend API & Security Suite', () => {
     const jenis = await req('GET', '/api/jenis-surat');
     assert.equal(jenis.status, 200);
     assert.equal(jenis.json.data.length, 3);
+
+    const umkm = await req('GET', '/api/umkm');
+    assert.equal(umkm.status, 200);
+    assert.equal(umkm.json.data.length, 6);
   });
 
   it('Auth login rejects wrong password and succeeds for perangkat & admin', async () => {
@@ -412,6 +416,18 @@ describe('Desa Cibinuang Backend API & Security Suite', () => {
   });
 
   it('Legacy GPS + Selfie Absensi still works alongside QR attendance', async () => {
+    // Reject GPS outside office radius (e.g. > 100m away)
+    const farGps = await req('POST', '/api/absensi', {
+      token: adminToken,
+      body: {
+        jenis: 'MASUK',
+        latitude: -6.95,
+        longitude: 108.45,
+        foto_base64: SAMPLE_PNG_BASE64,
+      },
+    });
+    assert.equal(farGps.status, 400);
+
     const gpsCreated = await req('POST', '/api/absensi', {
       token: adminToken,
       body: {
@@ -423,5 +439,90 @@ describe('Desa Cibinuang Backend API & Security Suite', () => {
     });
     assert.equal(gpsCreated.status, 201);
     assert.equal(gpsCreated.json.data.metode, 'GPS');
+  });
+
+  it('Production Clean Data Policy, UMKM CRUD, Password Change, Rate Limiter, and DB Backup Snapshot work end-to-end', async () => {
+    // 1. Clean production seed: no fictional citizen NIK/complaints pre-seeded unless SEED_SAMPLE_CITIZENS=true
+    const allSurat = await req('GET', '/api/surat', { token: adminToken });
+    assert.equal(allSurat.status, 200);
+    assert.equal(
+      allSurat.json.data.some((s) => s.nama_lengkap === 'Hendra Gunawan'),
+      false
+    );
+
+    // 2. UMKM CRUD persists in database & syncs with public GET /api/umkm
+    const addUmkm = await req('POST', '/api/admin/umkm', {
+      token: adminToken,
+      body: {
+        nama: 'Kopi Lereng Ciremai Cibinuang',
+        kategori: 'Minuman & Komoditas',
+        pelaku_usaha: 'Kelompok Tani Cibinuang',
+        lokasi: 'Dusun Cikopo',
+        deskripsi: 'Biji kopi sangrai hasil kebun warga.',
+        info_unggulan: 'Kemasan 200g',
+        aktif: 1,
+      },
+    });
+    assert.equal(addUmkm.status, 201);
+    const umkmId = addUmkm.json.data.id;
+
+    const pubUmkm = await req('GET', '/api/umkm');
+    assert.equal(pubUmkm.json.data.length, 7);
+
+    // Non-admin perangkat cannot delete UMKM
+    const forbidDelUmkm = await req('DELETE', `/api/admin/umkm/${umkmId}`, {
+      token: perangkatToken,
+    });
+    assert.equal(forbidDelUmkm.status, 403);
+
+    const delUmkm = await req('DELETE', `/api/admin/umkm/${umkmId}`, {
+      token: adminToken,
+    });
+    assert.equal(delUmkm.status, 200);
+
+    // 3. Password change validation & update
+    const shortPw = await req('POST', '/api/auth/change-password', {
+      token: perangkat2Token,
+      body: { old_password: '123456', new_password: '123' },
+    });
+    assert.equal(shortPw.status, 400);
+
+    const changePw = await req('POST', '/api/auth/change-password', {
+      token: perangkat2Token,
+      body: { old_password: '123456', new_password: 'SandiBaruKuat2026!' },
+    });
+    assert.equal(changePw.status, 200);
+
+    // 4. Admin database backup endpoint (RBAC enforced)
+    const forbidBackup = await req('POST', '/api/admin/backups', {
+      token: perangkatToken,
+    });
+    assert.equal(forbidBackup.status, 403);
+
+    const okBackup = await req('POST', '/api/admin/backups', {
+      token: adminToken,
+    });
+    assert.equal(okBackup.status, 201);
+
+    // 5. Security headers & Brute-force Rate Limiting check
+    assert.equal(okBackup.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(okBackup.headers.get('x-frame-options'), 'DENY');
+
+    const { resetRateLimiters } = require('../src/utils');
+    resetRateLimiters();
+    process.env.TEST_RATE_LIMIT = '1';
+    try {
+      let lastStatus = 200;
+      for (let i = 0; i < 11; i++) {
+        const r = await req('POST', '/api/auth/login', {
+          body: { username: 'admin', password: 'wrong-password' },
+        });
+        lastStatus = r.status;
+      }
+      assert.equal(lastStatus, 429);
+    } finally {
+      delete process.env.TEST_RATE_LIMIT;
+      resetRateLimiters();
+    }
   });
 });

@@ -1,0 +1,27 @@
+# Konfigurasi Reverse Proxy Caddy (Otomatis HTTPS Let's Encrypt) untuk VPS Desa Cibinuang
+# Ganti cibinuang.desa.id dan api.cibinuang.desa.id sesuai domain resmi desa.
+
+cibinuang.desa.id {
+    root * /var/www/desa-cibinuang/web
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+
+    @apk path /downloads/*.apk
+    header @apk Content-Type "application/vnd.android.package-archive"
+    header @apk Content-Disposition "attachment; filename=\"Desa-Cibinuang-v1.0.0.apk\""
+
+    # SPA Routing: halaman tetap dapat dibuka saat URL di-refresh (/berita, /layanan, /admin, dll.)
+    try_files {path} /index.html
+    file_server
+}
+
+api.cibinuang.desa.id {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+}

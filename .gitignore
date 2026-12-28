@@ -47,13 +47,22 @@ app.*.map.json
 # Security: Never commit Android signing keystores, passwords, or backend .env secrets
 *.jks
 *.keystore
+*.apk
 android/key.properties
+android/local.properties
 android/app/*.jks
 android/app/*.keystore
+.env
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
 backend/data/*.db
 backend/data/*.db-shm
 backend/data/*.db-wal
+backend/data/*.bak
+backend/data/backups/
 backend/uploads/*
 !backend/uploads/.gitkeep
 

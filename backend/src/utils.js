@@ -21,11 +21,84 @@ const EXT_BY_MIME = {
   'image/gif': '.gif',
 };
 
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', config.corsOrigin);
+function setSecurityAndCorsHeaders(res, reqOrigin = '') {
+  const allowedRaw = String(config.corsOrigin || '*').trim();
+  if (allowedRaw === '*') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else {
+    const allowedList = allowedRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (reqOrigin && allowedList.includes(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    } else if (allowedList.length > 0) {
+      res.setHeader('Access-Control-Allow-Origin', allowedList[0]);
+      res.setHeader('Vary', 'Origin');
+    }
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Max-Age', '86400');
+
+  // Production HTTP Security Headers
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+  if (config.nodeEnv === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+}
+
+function setCorsHeaders(res, reqOrigin = '') {
+  setSecurityAndCorsHeaders(res, reqOrigin);
+}
+
+// ==================== IN-MEMORY SLIDING WINDOW RATE LIMITER ====================
+const _rateBuckets = new Map();
+
+function checkRateLimit(bucketKey, maxRequests, windowMs) {
+  if (process.env.NODE_ENV === 'test' && process.env.TEST_RATE_LIMIT !== '1') {
+    return { allowed: true, remaining: maxRequests, retryAfterSec: 0 };
+  }
+  const now = Date.now();
+  let entry = _rateBuckets.get(bucketKey);
+  if (!entry || now >= entry.resetAt) {
+    entry = { count: 0, resetAt: now + windowMs };
+    _rateBuckets.set(bucketKey, entry);
+  }
+  entry.count += 1;
+  if (_rateBuckets.size > 5000) {
+    for (const [k, v] of _rateBuckets.entries()) {
+      if (now >= v.resetAt) _rateBuckets.delete(k);
+    }
+  }
+  if (entry.count > maxRequests) {
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+    };
+  }
+  return {
+    allowed: true,
+    remaining: Math.max(0, maxRequests - entry.count),
+    retryAfterSec: 0,
+  };
+}
+
+function resetRateLimiters() {
+  _rateBuckets.clear();
+}
+
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim().length > 0) {
+    return xff.split(',')[0].trim();
+  }
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
 function sendJson(res, statusCode, payload) {
@@ -321,6 +394,10 @@ function formatIndonesianDate(date = new Date()) {
 
 module.exports = {
   setCorsHeaders,
+  setSecurityAndCorsHeaders,
+  checkRateLimit,
+  resetRateLimiters,
+  getClientIp,
   sendJson,
   sendError,
   parseRequestBody,

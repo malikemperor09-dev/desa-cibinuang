@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import '../config/api_config.dart';
 import '../services/api_service.dart';
@@ -52,18 +53,44 @@ class _FooterState extends State<Footer> {
       _cachedReleaseInfo = info;
       if (mounted) setState(() => _releaseInfo = info);
     } catch (_) {
-      // Fallback: apabila di-host di Firebase Hosting dengan file /downloads/desa-cibinuang-release.apk
+      // Hanya tampilkan tombol unduh apabila file APK statis benar-benar ada (HTTP 200 + Content-Type APK/octet-stream)
       if (kIsWeb) {
-        final fallback = {
-          'available': true,
-          'version': '1.0.0 (Build 1)',
-          'size_label': 'APK Release',
-          'download_url': '/downloads/desa-cibinuang-release.apk',
-          'is_static_web_path': true,
-        };
-        _cachedReleaseInfo = fallback;
-        if (mounted) setState(() => _releaseInfo = fallback);
+        try {
+          final staticUri = Uri.base.resolve('/downloads/desa-cibinuang-release.apk');
+          final headRes = await http
+              .head(staticUri)
+              .timeout(const Duration(seconds: 5));
+          final ct = (headRes.headers['content-type'] ?? '').toLowerCase();
+          final isRealBinary = headRes.statusCode == 200 &&
+              !ct.contains('text/html');
+          if (isRealBinary) {
+            final lenBytes = int.tryParse(headRes.headers['content-length'] ?? '');
+            final sizeLabel = lenBytes != null && lenBytes > 0
+                ? '${(lenBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+                : 'APK Release';
+            final verified = {
+              'available': true,
+              'version': '1.0.0 (Build 1)',
+              'size_label': sizeLabel,
+              'download_url': staticUri.toString(),
+              'is_static_web_path': true,
+            };
+            _cachedReleaseInfo = verified;
+            if (mounted) setState(() => _releaseInfo = verified);
+            return;
+          }
+        } catch (_) {
+          // Biarkan available: false agar tidak menampilkan tautan unduhan yang rusak
+        }
       }
+      final unavailable = {
+        'available': false,
+        'version': '1.0.0',
+        'size_label': '',
+        'download_url': null,
+      };
+      _cachedReleaseInfo = unavailable;
+      if (mounted) setState(() => _releaseInfo = unavailable);
     }
   }
 
