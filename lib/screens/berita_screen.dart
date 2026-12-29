@@ -3,6 +3,7 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/desa_image.dart';
 import '../widgets/info_section.dart';
 import '../widgets/scroll_motion.dart';
 
@@ -222,16 +223,22 @@ class _BeritaScreenState extends State<BeritaScreen> {
       child: SizedBox(
         height: isDesktop ? 290 : 200,
         width: double.infinity,
-        child: Image.network(
-          customGambar.isNotEmpty ? customGambar : AppTheme.communityPhotoUrl,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => Container(
-            color: AppTheme.forestGreen,
-            child: const Center(
-              child: Icon(Icons.newspaper_outlined,
-                  color: AppTheme.warmSand, size: 46),
-            ),
-          ),
+        child: ListenableBuilder(
+          listenable: GalleryPhotoCache.instance,
+          builder: (context, _) {
+            final fallbackUrl = GalleryPhotoCache.instance.resolvePlacementUrl(
+              'berita_utama',
+              AppTheme.communityPhotoUrl,
+            );
+            return DesaImage(
+              imageUrl: customGambar.isNotEmpty ? customGambar : fallbackUrl,
+              title: title,
+              subtitle: date,
+              enableLightboxOnTap: true,
+              fit: BoxFit.cover,
+              cacheWidth: 1000,
+            );
+          },
         ),
       ),
     );

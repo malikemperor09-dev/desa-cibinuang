@@ -5,6 +5,7 @@ import '../screens/profil_desa_screen.dart';
 import '../services/weather_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/desa_image.dart';
 import '../widgets/page_transitions.dart';
 import '../widgets/scroll_motion.dart';
 import '../widgets/weather_widgets.dart';
@@ -51,6 +52,7 @@ class _HeroSectionState extends State<HeroSection>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      GalleryPhotoCache.instance.ensureLoaded();
       if (PageScrollScope.prefersReducedMotion(context)) {
         _entranceController.value = 1.0;
       } else {
@@ -73,10 +75,17 @@ class _HeroSectionState extends State<HeroSection>
     final reduceMotion = PageScrollScope.prefersReducedMotion(context);
 
     return ListenableBuilder(
-      listenable: WeatherService.instance,
+      listenable: Listenable.merge([
+        WeatherService.instance,
+        GalleryPhotoCache.instance,
+      ]),
       builder: (context, _) {
         final weather = WeatherService.instance.data;
         final mood = WeatherVisualMood.fromWeather(weather);
+        final dynamicHeroUrl = GalleryPhotoCache.instance.resolvePlacementUrl(
+          'hero',
+          AppTheme.heroVillagePhotoUrl,
+        );
 
         final copyWidget = _buildHeroCopy(
           context,
@@ -97,20 +106,17 @@ class _HeroSectionState extends State<HeroSection>
           child: ClipRect(
             child: Stack(
               children: [
-                // 1. Foto Lanskap Kehidupan Desa Agraris dengan Parallax vertikal lembut
+                // 1. Foto Lanskap Kehidupan Desa Agraris dengan Parallax vertikal lembut (dikelola Admin)
                 Positioned.fill(
                   top: -36,
                   bottom: -36,
                   child: ParallaxLayer(
                     speed: 0.20,
                     maxShift: 34,
-                    child: Image.network(
-                      AppTheme.heroVillagePhotoUrl,
+                    child: DesaImage(
+                      imageUrl: dynamicHeroUrl,
                       fit: BoxFit.cover,
-                      alignment: Alignment.center,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: AppTheme.deepForest,
-                      ),
+                      cacheWidth: 1600,
                     ),
                   ),
                 ),

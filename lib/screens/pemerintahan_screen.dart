@@ -3,6 +3,7 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/desa_image.dart';
 import '../widgets/scroll_motion.dart';
 
 class PemerintahanScreen extends StatefulWidget {
@@ -245,18 +246,17 @@ class _PemerintahanScreenState extends State<PemerintahanScreen> {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(AppTheme.radiusMd),
                     child: resolvedPhoto.isNotEmpty
-                        ? Image.network(
-                            resolvedPhoto,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Icon(
-                              isKepalaDesa
-                                  ? Icons.workspace_premium_outlined
-                                  : Icons.assignment_ind_outlined,
-                              color: isKepalaDesa
-                                  ? AppTheme.deepForest
-                                  : AppTheme.forestGreen,
-                              size: 26,
-                            ),
+                        ? DesaImage(
+                            imageUrl: resolvedPhoto,
+                            title: nama,
+                            subtitle: jabatan,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusMd),
+                            enableLightboxOnTap: true,
+                            cacheWidth: 320,
+                            fallbackIcon: isKepalaDesa
+                                ? Icons.workspace_premium_outlined
+                                : Icons.assignment_ind_outlined,
                           )
                         : Icon(
                             isKepalaDesa
@@ -354,14 +354,15 @@ class _PemerintahanScreenState extends State<PemerintahanScreen> {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(AppTheme.radiusSm),
                       child: resolvedPhoto.isNotEmpty
-                          ? Image.network(
-                              resolvedPhoto,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => const Icon(
-                                Icons.badge_outlined,
-                                size: 20,
-                                color: AppTheme.forestGreen,
-                              ),
+                          ? DesaImage(
+                              imageUrl: resolvedPhoto,
+                              title: nama,
+                              subtitle: jabatan,
+                              borderRadius:
+                                  BorderRadius.circular(AppTheme.radiusSm),
+                              enableLightboxOnTap: true,
+                              cacheWidth: 280,
+                              fallbackIcon: Icons.badge_outlined,
                             )
                           : const Icon(
                               Icons.badge_outlined,

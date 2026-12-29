@@ -357,8 +357,8 @@ class _FooterState extends State<Footer> {
                 color: AppTheme.white,
                 borderRadius: BorderRadius.circular(AppTheme.radiusSm),
               ),
-              child: Image.network(
-                AppTheme.kuninganLogoUrl,
+              child: Image.asset(
+                AppTheme.footerLogoAsset,
                 fit: BoxFit.contain,
                 errorBuilder: (_, __, ___) => const Icon(
                   Icons.account_balance_rounded,

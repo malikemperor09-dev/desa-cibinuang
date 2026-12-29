@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'common_widgets.dart';
+import 'desa_image.dart';
 
 /// Tab pengelolaan Katalog UMKM Desa Cibinuang (terhubung ke tabel `umkm` di database).
 class AdminUmkmTab extends StatefulWidget {
@@ -369,14 +370,14 @@ class _AdminUmkmTabState extends State<AdminUmkmTab> {
             width: 68,
             height: 68,
             child: imgUrl.isNotEmpty
-                ? Image.network(
-                    imgUrl,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(
-                      color: AppTheme.sageGreen,
-                      child: const Icon(Icons.storefront_outlined,
-                          color: AppTheme.forestGreen),
-                    ),
+                ? DesaImage(
+                    imageUrl: imgUrl,
+                    title: item['nama']?.toString(),
+                    subtitle: item['kategori']?.toString(),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                    enableLightboxOnTap: true,
+                    cacheWidth: 300,
+                    fallbackIcon: Icons.storefront_outlined,
                   )
                 : Container(
                     color: AppTheme.sageGreen,

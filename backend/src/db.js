@@ -162,7 +162,76 @@ function runMigrations(db) {
     );
 
     CREATE INDEX IF NOT EXISTS idx_umkm_aktif ON umkm(aktif, urutan);
+
+    CREATE TABLE IF NOT EXISTS galeri_foto (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      judul TEXT NOT NULL,
+      deskripsi TEXT NOT NULL DEFAULT '',
+      kategori TEXT NOT NULL DEFAULT 'Kegiatan desa',
+      penempatan TEXT NOT NULL DEFAULT 'galeri',
+      foto_url TEXT NOT NULL,
+      storage_path TEXT,
+      urutan INTEGER NOT NULL DEFAULT 0,
+      is_featured INTEGER NOT NULL DEFAULT 0,
+      aktif INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_galeri_aktif ON galeri_foto(aktif, kategori, urutan);
+
+    CREATE TABLE IF NOT EXISTS pengaturan_absensi (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      durasi_sesi_jam INTEGER NOT NULL DEFAULT 12 CHECK (durasi_sesi_jam >= 1 AND durasi_sesi_jam <= 24),
+      jam_masuk_baku TEXT NOT NULL DEFAULT '08:00',
+      toleransi_menit INTEGER NOT NULL DEFAULT 15,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    INSERT OR IGNORE INTO pengaturan_absensi (id, durasi_sesi_jam, jam_masuk_baku, toleransi_menit)
+    VALUES (1, 12, '08:00', 15);
+
+    CREATE TABLE IF NOT EXISTS perangkat_qr_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      pemerintahan_id INTEGER REFERENCES pemerintahan(id) ON DELETE SET NULL,
+      qr_uid TEXT NOT NULL UNIQUE,
+      qr_token TEXT NOT NULL UNIQUE,
+      label_nama TEXT NOT NULL,
+      label_jabatan TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      revoked_count INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_perangkat_qr_token ON perangkat_qr_codes(qr_token);
+
+    CREATE TABLE IF NOT EXISTS absensi_sesi_kerja (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_uid TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      qr_id INTEGER NOT NULL REFERENCES perangkat_qr_codes(id) ON DELETE CASCADE,
+      absensi_id INTEGER REFERENCES absensi(id) ON DELETE SET NULL,
+      tanggal_mulai TEXT NOT NULL,
+      waktu_mulai TEXT NOT NULL,
+      waktu_berakhir TEXT NOT NULL,
+      starts_at_epoch INTEGER NOT NULL,
+      expires_at_epoch INTEGER NOT NULL,
+      ended_at_epoch INTEGER,
+      durasi_jam INTEGER NOT NULL DEFAULT 12,
+      status_kehadiran TEXT NOT NULL DEFAULT 'Hadir',
+      terlambat_menit INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sesi_kerja_active ON absensi_sesi_kerja(user_id, is_active, expires_at_epoch);
   `);
+
+  addColumnIfMissing(db, 'absensi', 'perangkat_qr_id', 'INTEGER');
+  addColumnIfMissing(db, 'absensi', 'work_session_id', 'INTEGER');
 }
 
 function initSchema(db) {

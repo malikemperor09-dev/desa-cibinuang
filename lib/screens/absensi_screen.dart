@@ -1,7 +1,10 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/api_service.dart';
+import '../services/camera_permission_service.dart';
 import '../services/location_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
@@ -16,7 +19,8 @@ class AbsensiScreen extends StatefulWidget {
   State<AbsensiScreen> createState() => _AbsensiScreenState();
 }
 
-class _AbsensiScreenState extends State<AbsensiScreen> {
+class _AbsensiScreenState extends State<AbsensiScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _usernameController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _manualQrController = TextEditingController();
@@ -25,15 +29,22 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
   bool _isLoggingIn = false;
   bool _isSubmitting = false;
 
-  // Mode Presensi: 'qr' (Utama) | 'gps' (Legacy GPS + Swafoto dipertahankan)
+  // Mode Presensi: 'qr' (Utama — QR Permanen + Sesi Kerja 12 Jam) | 'gps' (Legacy GPS + Swafoto)
   String _attendanceMethod = 'qr';
 
-  // QR Scanner State
+  // QR Scanner & Lifecycle State
   MobileScannerController? _scannerController;
   bool _isCameraActive = false;
+  bool _isRequestingCamera = false;
   bool _isProcessingQr = false;
+  CameraAccessState? _cameraAccessState;
   String? _cameraErrorMessage;
   _QrScanFeedback? _lastQrResult;
+
+  // Status Sesi Kerja 12 Jam Milik Perangkat yang Login
+  Map<String, dynamic>? _myWorkSessionInfo;
+  int _activeSessionRemainingSec = 0;
+  Timer? _workSessionTicker;
 
   // Data login perangkat desa
   String _namaPerangkat =
@@ -57,17 +68,45 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final office = ApiService.officeConfig;
     if (office != null) {
       _officeName = office['name']?.toString() ?? _officeName;
     }
     if (_isLoggedIn) {
       _loadHistory();
+      _loadMyWorkSession();
+    }
+    _workSessionTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _activeSessionRemainingSec <= 0) return;
+      setState(() => _activeSessionRemainingSec--);
+      if (_activeSessionRemainingSec == 0) {
+        _loadMyWorkSession();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final ctrl = _scannerController;
+    if (ctrl == null || !_isCameraActive) return;
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        unawaited(ctrl.stop());
+        break;
+      case AppLifecycleState.resumed:
+        unawaited(ctrl.start());
+        break;
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _workSessionTicker?.cancel();
     _stopCameraScanner();
     _usernameController.dispose();
     _passwordController.dispose();
@@ -75,24 +114,153 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     super.dispose();
   }
 
-  void _startCameraScanner() {
+  Future<void> _loadMyWorkSession() async {
+    try {
+      final info = await ApiService.fetchMyWorkSession();
+      if (!mounted) return;
+      final active = info['active_work_session'] is Map
+          ? Map<String, dynamic>.from(info['active_work_session'] as Map)
+          : null;
+      setState(() {
+        _myWorkSessionInfo = info;
+        _activeSessionRemainingSec =
+            (active?['remaining_seconds'] as num?)?.toInt() ?? 0;
+      });
+    } catch (_) {
+      // Abaikan saat offline sementara
+    }
+  }
+
+  /// Meminta izin kamera secara eksplisit (Android runtime permission / Web getUserMedia HTTPS)
+  /// sebelum menyalakan kamera belakang agar tidak macet hitam pada Android 12–15 maupun Chrome.
+  Future<void> _startCameraScanner() async {
+    if (_isRequestingCamera) return;
     _stopCameraScanner();
+
     setState(() {
+      _isRequestingCamera = true;
       _cameraErrorMessage = null;
+      _cameraAccessState = null;
       _lastQrResult = null;
-      _scannerController = MobileScannerController(
-        detectionSpeed: DetectionSpeed.noDuplicates,
-        facing: CameraFacing.back,
-      );
-      _isCameraActive = true;
     });
+
+    final perm = await CameraPermissionService.ensureCameraPermission();
+    if (!mounted) return;
+
+    if (!perm.isGranted) {
+      setState(() {
+        _isRequestingCamera = false;
+        _isCameraActive = false;
+        _cameraAccessState = perm.state;
+        _cameraErrorMessage = perm.message;
+      });
+      return;
+    }
+
+    final controller = MobileScannerController(
+      autoStart: false,
+      detectionSpeed: DetectionSpeed.normal,
+      facing: CameraFacing.back,
+      formats: const [BarcodeFormat.qrCode],
+    );
+
+    setState(() {
+      _scannerController = controller;
+      _isCameraActive = true;
+      _isRequestingCamera = false;
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _scannerController != controller) return;
+      try {
+        await controller.start();
+      } on MobileScannerException catch (err) {
+        if (!mounted) return;
+        setState(() {
+          _cameraAccessState = err.errorCode == MobileScannerErrorCode.permissionDenied
+              ? CameraAccessState.permanentlyDenied
+              : CameraAccessState.unavailable;
+          _cameraErrorMessage = _friendlyScannerError(err);
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _cameraAccessState = CameraAccessState.unavailable;
+          _cameraErrorMessage =
+              'Gagal menyalakan kamera (${e.toString()}). Pastikan kamera tidak sedang dipakai aplikasi lain.';
+        });
+      }
+    });
+  }
+
+  String _friendlyScannerError(MobileScannerException error) {
+    switch (error.errorCode) {
+      case MobileScannerErrorCode.permissionDenied:
+        return kIsWeb
+            ? 'Izin kamera browser ditolak. Klik ikon gembok di sebelah kiri URL Chrome, ubah Kamera ke "Izinkan (Allow)", lalu tekan Coba Lagi.'
+            : 'Izin kamera perangkat ditolak atau telah dicabut. Tekan "Buka Pengaturan Aplikasi" untuk memberikan izin kamera kembali.';
+      case MobileScannerErrorCode.unsupported:
+        return 'Pemindai kamera langsung tidak didukung pada perangkat ini. Gunakan tombol "Pindai dari Gambar File QR" di bawah.';
+      default:
+        return 'Kamera tidak tersedia atau sedang digunakan oleh aplikasi lain (${error.errorCode.name}). Tutup aplikasi kamera lain lalu coba kembali.';
+    }
   }
 
   void _stopCameraScanner() {
     final ctrl = _scannerController;
     _scannerController = null;
     _isCameraActive = false;
-    ctrl?.dispose();
+    if (ctrl != null) {
+      unawaited(ctrl.stop().whenComplete(ctrl.dispose));
+    }
+  }
+
+  /// Memungkinkan perangkat desa memindai kartu QR PNG yang disimpan di HP miliknya!
+  Future<void> _scanQrFromSavedImage() async {
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+      if (kIsWeb) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Pada versi Web, silakan arahkan kartu QR ke Kamera Pemindai.',
+            ),
+            backgroundColor: AppTheme.statusInfo,
+          ),
+        );
+        return;
+      }
+      final tempCtrl = MobileScannerController(autoStart: false);
+      try {
+        final capture = await tempCtrl.analyzeImage(picked.path);
+        if (capture != null && capture.barcodes.isNotEmpty) {
+          final raw = capture.barcodes.first.rawValue;
+          if (raw != null && raw.trim().isNotEmpty) {
+            await _processScannedQrToken(raw);
+            return;
+          }
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tidak ditemukan QR Code valid pada gambar yang dipilih.'),
+            backgroundColor: AppTheme.statusWarning,
+          ),
+        );
+      } finally {
+        await tempCtrl.dispose();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal membaca gambar QR: $e'),
+          backgroundColor: AppTheme.statusDanger,
+        ),
+      );
+    }
   }
 
   Future<void> _login() async {
@@ -127,6 +295,7 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
         }
       });
       _loadHistory();
+      _loadMyWorkSession();
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoggingIn = false);
@@ -180,13 +349,15 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
           message:
               '${created['judul_sesi'] ?? 'Presensi Perangkat Desa'}\n'
               'Nama: ${created['full_name'] ?? _namaPerangkat}\n'
-              'Waktu Server: ${created['waktu_absen'] ?? '-'}',
+              'Mulai Sesi: ${created['waktu_mulai'] ?? created['waktu_absen'] ?? '-'}\n'
+              'Berakhir Sesi: ${created['waktu_berakhir'] ?? '-'}',
           icon: Icons.check_circle_outline_rounded,
           accentColor: AppTheme.statusSuccess,
           bgColor: AppTheme.statusSuccessBg,
         );
       });
       _loadHistory();
+      _loadMyWorkSession();
     } on ApiException catch (e) {
       if (!mounted) return;
       final errCode = e.code ?? '';
@@ -196,7 +367,19 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
       Color accent = AppTheme.statusDanger;
       Color bg = AppTheme.statusDangerBg;
 
-      if (errCode == 'QR_EXPIRED' || e.statusCode == 410) {
+      if (errCode == 'QR_OWNER_MISMATCH') {
+        title = 'QR Milik Perangkat Lain (Identitas Tidak Cocok)';
+        badge = 'Bukan Pemilik QR';
+        icon = Icons.person_off_outlined;
+        accent = AppTheme.statusDanger;
+        bg = AppTheme.statusDangerBg;
+      } else if (errCode == 'QR_DISABLED') {
+        title = 'QR Code Sedang Nonaktif';
+        badge = 'QR Nonaktif';
+        icon = Icons.block_rounded;
+        accent = AppTheme.statusDanger;
+        bg = AppTheme.statusDangerBg;
+      } else if (errCode == 'QR_EXPIRED' || e.statusCode == 410) {
         title = 'QR Code Kedaluwarsa';
         badge = 'QR Kedaluwarsa';
         icon = Icons.timer_off_outlined;
@@ -795,21 +978,80 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
     );
   }
 
-  // ==================== PANEL 1: SCAN QR CODE PERANGKAT DESA ====================
+  // ==================== PANEL 1: SCAN QR CODE PERMANEN PERANGKAT DESA ====================
+  String _fmtDuration(int sec) {
+    final h = (sec ~/ 3600).toString().padLeft(2, '0');
+    final m = ((sec % 3600) ~/ 60).toString().padLeft(2, '0');
+    final s = (sec % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
   Widget _buildQrScannerPanel() {
+    final activeSes = _myWorkSessionInfo?['active_work_session'] is Map
+        ? Map<String, dynamic>.from(
+            _myWorkSessionInfo!['active_work_session'] as Map)
+        : null;
+    final durasiKonfig = _myWorkSessionInfo?['durasi_sesi_jam'] ?? 12;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Pemindai QR Code Presensi',
+          'Pemindai Kartu QR Permanen Perangkat Desa',
           style: AppTheme.cardTitle(size: 18.5, color: AppTheme.forestGreen),
         ),
         const SizedBox(height: 6),
         Text(
-          'Arahkan kamera ke QR Code aktif yang ditampilkan oleh Administrator Balai Desa Cibinuang.',
+          'Pindai kartu QR unik permanen milik Anda sendiri untuk mencatat kehadiran dan memulai Sesi Kerja $durasiKonfig Jam. QR Anda tetap sama dan dapat digunakan kembali pada sesi kerja berikutnya.',
           style: AppTheme.body(size: 13.5, color: AppTheme.inkSecondary),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
+
+        // Indikator Sesi Kerja 12 Jam Milik Perangkat yang Sedang Login
+        if (activeSes != null && _activeSessionRemainingSec > 0)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppTheme.statusSuccessBg,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(
+                  color: AppTheme.statusSuccess.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.verified_rounded,
+                        color: AppTheme.statusSuccess, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Sesi Kerja Anda Sedang Aktif (${activeSes['session_uid']})',
+                        style: AppTheme.cardTitle(
+                            size: 14.5, color: AppTheme.statusSuccess),
+                      ),
+                    ),
+                    Text(
+                      _fmtDuration(_activeSessionRemainingSec),
+                      style: AppTheme.heading(
+                          size: 16,
+                          color: AppTheme.forestGreen,
+                          weight: FontWeight.w700),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Mulai Kerja: ${activeSes['waktu_mulai']}  •  Berakhir Sesi: ${activeSes['waktu_berakhir']}',
+                  style:
+                      AppTheme.caption(size: 12, color: AppTheme.inkPrimary),
+                ),
+              ],
+            ),
+          ),
 
         // Status Feedback Hasil Scan (7 Status Resmi)
         if (_lastQrResult != null) ...[
@@ -887,14 +1129,7 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
                           }
                         },
                         errorBuilder: (context, error, _) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted && _cameraErrorMessage == null) {
-                              setState(() {
-                                _cameraErrorMessage =
-                                    'Izin kamera tidak diberikan atau perangkat kamera tidak tersedia (${error.errorCode.name}). Silakan izinkan akses kamera di pengaturan browser/HP atau gunakan input kode fallback di bawah.';
-                              });
-                            }
-                          });
+                          final msg = _friendlyScannerError(error);
                           return Container(
                             color: AppTheme.deepForest,
                             padding: const EdgeInsets.all(20),
@@ -905,7 +1140,7 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
                                 const Icon(
                                   Icons.no_photography_outlined,
                                   color: AppTheme.warmSand,
-                                  size: 40,
+                                  size: 38,
                                 ),
                                 const SizedBox(height: 10),
                                 Text(
@@ -918,12 +1153,46 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'Berikan izin kamera pada perangkat Android/Browser Anda, atau masukkan token sesi QR pada kolom fallback di bawah.',
+                                  msg,
                                   style: AppTheme.caption(
-                                    size: 12.5,
+                                    size: 12.2,
                                     color: AppTheme.sageGreen,
                                   ),
                                   textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    ElevatedButton.icon(
+                                      style: AppTheme.warmSandButtonStyle(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 8),
+                                      ),
+                                      onPressed: _startCameraScanner,
+                                      icon: const Icon(Icons.refresh_rounded,
+                                          size: 16),
+                                      label: const Text('Coba Lagi'),
+                                    ),
+                                    if (!kIsWeb)
+                                      OutlinedButton.icon(
+                                        style: AppTheme.secondaryOutlineStyle(
+                                          borderColor: AppTheme.white,
+                                          foregroundColor: AppTheme.white,
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 12, vertical: 8),
+                                        ),
+                                        onPressed: CameraPermissionService
+                                            .openAppSettings,
+                                        icon: const Icon(
+                                            Icons.settings_outlined,
+                                            size: 16),
+                                        label:
+                                            const Text('Pengaturan Aplikasi'),
+                                      ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -1015,20 +1284,105 @@ class _AbsensiScreenState extends State<AbsensiScreen> {
                   height: 48,
                   child: ElevatedButton.icon(
                     style: AppTheme.primaryButtonStyle(),
-                    onPressed: _startCameraScanner,
-                    icon: const Icon(Icons.camera_alt_outlined, size: 19),
-                    label: const Text('Buka Kamera Pemindai QR'),
+                    onPressed:
+                        _isRequestingCamera ? null : _startCameraScanner,
+                    icon: _isRequestingCamera
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTheme.white,
+                            ),
+                          )
+                        : const Icon(Icons.camera_alt_outlined, size: 19),
+                    label: Text(
+                      _isRequestingCamera
+                          ? 'Meminta Izin & Menyiapkan Kamera Belakang...'
+                          : 'Buka Kamera Pemindai QR',
+                    ),
                   ),
                 ),
+                if (!kIsWeb) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: AppTheme.secondaryOutlineStyle(),
+                      onPressed: _scanQrFromSavedImage,
+                      icon: const Icon(Icons.image_search_rounded, size: 18),
+                      label: const Text('Pindai Kartu QR dari Galeri HP'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
 
         if (_cameraErrorMessage != null) ...[
-          const SizedBox(height: 12),
-          Text(
-            _cameraErrorMessage!,
-            style: AppTheme.caption(size: 12.2, color: AppTheme.statusWarning),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppTheme.statusWarningBg,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+              border: Border.all(
+                  color: AppTheme.statusWarning.withValues(alpha: 0.4)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.videocam_off_outlined,
+                        color: AppTheme.statusWarning, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Akses Kamera Membutuhkan Tindakan',
+                        style: AppTheme.cardTitle(
+                            size: 14.5, color: AppTheme.statusWarning),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _cameraErrorMessage!,
+                  style: AppTheme.body(size: 13, color: AppTheme.inkPrimary),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ElevatedButton.icon(
+                      style: AppTheme.primaryButtonStyle(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 13, vertical: 9),
+                      ),
+                      onPressed: _startCameraScanner,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Izinkan Kamera & Coba Lagi'),
+                    ),
+                    if (!kIsWeb &&
+                        (_cameraAccessState ==
+                                CameraAccessState.permanentlyDenied ||
+                            _cameraAccessState == CameraAccessState.denied))
+                      OutlinedButton.icon(
+                        style: AppTheme.secondaryOutlineStyle(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 13, vertical: 9),
+                        ),
+                        onPressed: CameraPermissionService.openAppSettings,
+                        icon: const Icon(Icons.settings_outlined, size: 16),
+                        label: const Text('Buka Pengaturan Aplikasi'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
 

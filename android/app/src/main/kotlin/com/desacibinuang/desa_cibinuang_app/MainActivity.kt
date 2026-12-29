@@ -2,13 +2,16 @@ package com.desacibinuang.desa_cibinuang_app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -16,13 +19,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val CHANNEL = "com.desacibinuang.app/location"
+    private val LOCATION_CHANNEL = "com.desacibinuang.app/location"
+    private val CAMERA_CHANNEL = "com.desacibinuang.app/camera"
     private val LOCATION_REQ_CODE = 4102
+    private val CAMERA_REQ_CODE = 4103
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingCameraResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOCATION_CHANNEL)
             .setMethodCallHandler { call, result ->
                 if (call.method == "getCurrentPosition") {
                     if (pendingResult != null) {
@@ -46,6 +52,57 @@ class MainActivity : FlutterActivity() {
                     result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CAMERA_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "checkCameraPermission" -> {
+                        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                            result.success("unavailable")
+                        } else if (hasCameraPermission()) {
+                            result.success("granted")
+                        } else {
+                            result.success("denied")
+                        }
+                    }
+                    "requestCameraPermission" -> {
+                        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                            result.success("unavailable")
+                        } else if (hasCameraPermission()) {
+                            result.success("granted")
+                        } else if (pendingCameraResult != null) {
+                            result.error("BUSY", "Permintaan izin kamera sedang berlangsung.", null)
+                        } else {
+                            pendingCameraResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.CAMERA),
+                                CAMERA_REQ_CODE
+                            )
+                        }
+                    }
+                    "openAppSettings" -> {
+                        try {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun hasLocationPermission(): Boolean {
@@ -72,6 +129,20 @@ class MainActivity : FlutterActivity() {
                         "Izin lokasi GPS ditolak. Aktifkan izin lokasi di pengaturan Android untuk presensi GPS.",
                         null
                     )
+                }
+            }
+        } else if (requestCode == CAMERA_REQ_CODE) {
+            val res = pendingCameraResult
+            pendingCameraResult = null
+            if (res != null) {
+                if (hasCameraPermission()) {
+                    res.success("granted")
+                } else {
+                    val showRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.CAMERA
+                    )
+                    res.success(if (showRationale) "denied" else "permanently_denied")
                 }
             }
         }

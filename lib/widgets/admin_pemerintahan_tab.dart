@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'common_widgets.dart';
+import 'desa_image.dart';
 
 /// Modul AdminFull: Pengelolaan Struktur Pemerintahan Desa secara lengkap.
 /// Mendukung Desktop DataTable, Mobile Responsive Cards, pencarian, filter jabatan/tingkatan,
@@ -667,7 +668,8 @@ class _AdminPemerintahanTabState extends State<AdminPemerintahanTab> {
     );
   }
 
-  Widget _buildAvatar(String? rawFotoUrl, {double size = 44}) {
+  Widget _buildAvatar(String? rawFotoUrl,
+      {double size = 44, String? nama, String? jabatan}) {
     final url = ApiService.resolveImageUrl(rawFotoUrl);
     return Container(
       width: size,
@@ -680,14 +682,14 @@ class _AdminPemerintahanTabState extends State<AdminPemerintahanTab> {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppTheme.radiusSm),
         child: url.isNotEmpty
-            ? Image.network(
-                url,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const Icon(
-                  Icons.person_outline_rounded,
-                  size: 20,
-                  color: AppTheme.forestGreen,
-                ),
+            ? DesaImage(
+                imageUrl: url,
+                title: nama,
+                subtitle: jabatan,
+                borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                enableLightboxOnTap: true,
+                cacheWidth: 260,
+                fallbackIcon: Icons.person_outline_rounded,
               )
             : const Icon(
                 Icons.person_outline_rounded,

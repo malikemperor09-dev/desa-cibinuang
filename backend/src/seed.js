@@ -328,6 +328,51 @@ function seedDatabase(db = getDb()) {
     );
   }
 
+  // 9. Galeri Foto & Media Desa Cibinuang
+  const galeriCount = db.prepare('SELECT COUNT(*) AS c FROM galeri_foto').get().c;
+  if (galeriCount === 0) {
+    const insGaleri = db.prepare(`
+      INSERT INTO galeri_foto (judul, deskripsi, kategori, penempatan, foto_url, urutan, is_featured, aktif)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+    `);
+    insGaleri.run(
+      'Bentang Alam & Pemukiman Desa Cibinuang',
+      'Lanskap asri kawasan agraris Desa Cibinuang di kaki perbukitan Kabupaten Kuningan.',
+      'Lingkungan desa',
+      'hero',
+      'https://images.unsplash.com/photo-1518548419970-58e3b4079ab2?auto=format&fit=crop&w=1600&q=80',
+      1,
+      1
+    );
+    insGaleri.run(
+      'Hamparan Sawah & Irigasi Desa Cibinuang',
+      'Potensi pertanian pangan warga Desa Cibinuang dengan pengairan alami yang terjaga.',
+      'Potensi desa',
+      'profil',
+      'https://images.unsplash.com/photo-1537996194471-e657df975ab4?auto=format&fit=crop&w=1200&q=80',
+      2,
+      1
+    );
+    insGaleri.run(
+      'Musyawarah & Pelayanan Masyarakat Balai Desa',
+      'Dokumentasi kegiatan pelayanan publik dan kebersamaan warga bersama aparatur desa.',
+      'Pelayanan masyarakat',
+      'berita_utama',
+      'https://images.unsplash.com/photo-1596422846543-75c6fc197f07?auto=format&fit=crop&w=1200&q=80',
+      3,
+      1
+    );
+    insGaleri.run(
+      'Gotong Royong Infrastruktur Jalan Tani',
+      'Partisipasi warga dan perangkat desa dalam pemeliharaan jalan usaha tani dan drainase.',
+      'Infrastruktur',
+      'galeri',
+      'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1200&q=80',
+      4,
+      0
+    );
+  }
+
   // PENTING (Production Clean Data Policy):
   // Jangan pernah mengisi pengajuan_surat atau pengaduan masyarakat dengan NIK / nomor telepon warga fiktif
   // secara default di production! Database surat & pengaduan dimulai bersih (0 data fiktif) dan hanya diisi

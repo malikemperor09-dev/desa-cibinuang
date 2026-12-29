@@ -53,8 +53,13 @@ class AppTheme {
   static const double maxContentWidth = 1180.0;
   static const double maxReadingWidth = 660.0;
 
+  static const String kuninganLogoAsset =
+      'assets/images/logo_kabupaten_kuningan.png';
+  static const String navbarLogoAsset = 'assets/images/logo_navbar.png';
+  static const String footerLogoAsset = 'assets/images/logo_footer.png';
+
   static const String kuninganLogoUrl =
-      'https://upload.wikimedia.org/wikipedia/commons/5/5c/Logo_Kabupaten_kuningan.jpg';
+      'assets/images/logo_kabupaten_kuningan.png';
 
   // Foto kehidupan & lanskap desa agraris Jawa Barat / Nusantara
   static const String heroVillagePhotoUrl =

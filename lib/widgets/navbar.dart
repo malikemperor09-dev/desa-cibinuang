@@ -332,8 +332,8 @@ class Navbar extends StatelessWidget {
                                         border: Border.all(
                                             color: AppTheme.borderSubtle),
                                       ),
-                                      child: Image.network(
-                                        AppTheme.kuninganLogoUrl,
+                                      child: Image.asset(
+                                        AppTheme.navbarLogoAsset,
                                         fit: BoxFit.contain,
                                         errorBuilder: (_, __, ___) => const Icon(
                                           Icons.account_balance_rounded,

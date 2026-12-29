@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'common_widgets.dart';
+import 'desa_image.dart';
 import 'scroll_motion.dart';
 
 /// Model data unit usaha warga Desa Cibinuang (terhubung penuh ke tabel `umkm` di database backend).
@@ -248,17 +249,13 @@ class _UmkmCatalogSectionState extends State<UmkmCatalogSection> {
                   borderRadius: BorderRadius.circular(AppTheme.radiusMd),
                   child: AspectRatio(
                     aspectRatio: 16 / 10,
-                    child: Image.network(
-                      item.imageUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: AppTheme.sageGreen,
-                        child: const Icon(
-                          Icons.storefront_outlined,
-                          size: 42,
-                          color: AppTheme.forestGreen,
-                        ),
-                      ),
+                    child: DesaImage(
+                      imageUrl: item.imageUrl,
+                      title: item.name,
+                      subtitle: '${item.category} • ${item.producer}',
+                      enableLightboxOnTap: true,
+                      cacheWidth: 960,
+                      fallbackIcon: Icons.storefront_outlined,
                     ),
                   ),
                 ),
@@ -695,19 +692,10 @@ class _UmkmInteractive3DCardState extends State<_UmkmInteractive3DCard> {
                                     : 1.0,
                                 duration: const Duration(milliseconds: 340),
                                 curve: Curves.easeOutCubic,
-                                child: Image.network(
-                                  widget.item.imageUrl,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Container(
-                                    color: AppTheme.sageGreen,
-                                    child: const Center(
-                                      child: Icon(
-                                        Icons.storefront_outlined,
-                                        color: AppTheme.forestGreen,
-                                        size: 38,
-                                      ),
-                                    ),
-                                  ),
+                                child: DesaImage(
+                                  imageUrl: widget.item.imageUrl,
+                                  cacheWidth: 680,
+                                  fallbackIcon: Icons.storefront_outlined,
                                 ),
                               ),
                               Positioned(

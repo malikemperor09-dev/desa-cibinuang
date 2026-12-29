@@ -539,6 +539,38 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { success: true, data: rows });
   }
 
+  // Public Galeri Foto / Media Desa
+  if (method === 'GET' && pathname === '/api/galeri') {
+    const includeInactive =
+      url.searchParams.get('all') === '1' && Boolean(extractBearerUser(req));
+    const kategori = (url.searchParams.get('kategori') || '').trim();
+    const penempatan = (url.searchParams.get('penempatan') || '').trim();
+    const search = (url.searchParams.get('q') || '').trim();
+
+    const where = [];
+    const params = [];
+    if (!includeInactive) where.push('aktif = 1');
+    if (kategori && kategori !== 'semua') {
+      where.push('kategori = ?');
+      params.push(kategori);
+    }
+    if (penempatan && penempatan !== 'semua') {
+      where.push('penempatan = ?');
+      params.push(penempatan);
+    }
+    if (search) {
+      where.push('(judul LIKE ? OR deskripsi LIKE ? OR kategori LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT * FROM galeri_foto ${whereSql} ORDER BY is_featured DESC, urutan ASC, id DESC`
+      )
+      .all(...params);
+    return sendJson(res, 200, { success: true, data: rows });
+  }
+
   // ==================== PRIVACY-BY-DESIGN: PUBLIC TRACKING ENDPOINT ====================
   // Citizen provides `kode_referensi` + `verifikasi` (6-digit PIN OR last 4 digits of NIK/WhatsApp)
   if (method === 'POST' && pathname === '/api/lacak') {
@@ -1130,11 +1162,13 @@ async function handleRequest(req, res) {
   }
 
   // Perangkat Desa / Authenticated Staff: Scan QR Code to record attendance
+  // Supports BOTH:
+  // 1. NEW Permanent Unique Staff QR (`CBNSTF.<qr_uid>.<random_secret>`) + 12-hour Work Session!
+  // 2. Legacy Session QR (`CBNQR....`) preserved for backwards compatibility.
   if (method === 'POST' && pathname === '/api/absensi/scan-qr') {
     const authUser = requireAuth(req, res);
     if (!authUser) return;
 
-    // Verify user account is active and eligible
     const dbUser = db
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(authUser.sub);
@@ -1150,6 +1184,191 @@ async function handleRequest(req, res) {
     const { fields } = await parseRequestBody(req);
     const qrToken = String(fields.qr_token || '').trim();
     const catatan = fields.catatan ? String(fields.catatan).trim() : null;
+
+    // ==================== NEW SYSTEM: PERMANENT UNIQUE STAFF QR + 12H WORK SESSION ====================
+    if (qrToken.startsWith('CBNSTF.')) {
+      const now = new Date();
+      const nowSec = Math.floor(now.getTime() / 1000);
+
+      // Sync any expired work sessions (`expires_at_epoch <= nowSec`) so QR can start a new session cleanly
+      db.prepare(`
+        UPDATE absensi_sesi_kerja
+        SET is_active = 0, ended_at_epoch = COALESCE(ended_at_epoch, expires_at_epoch)
+        WHERE is_active = 1 AND expires_at_epoch <= ?
+      `).run(nowSec);
+
+      const qrRow = db
+        .prepare('SELECT * FROM perangkat_qr_codes WHERE qr_token = ?')
+        .get(qrToken);
+
+      if (!qrRow) {
+        return sendError(
+          res,
+          400,
+          'QR Code tidak terdaftar atau sudah diganti dengan QR baru.',
+          { code: 'INVALID_QR' }
+        );
+      }
+
+      // Identity Ownership Enforcement: QR A CANNOT be scanned by Account B!
+      if (Number(qrRow.user_id) !== Number(dbUser.id)) {
+        return sendError(
+          res,
+          403,
+          `Akses ditolak! QR Code ini terdaftar atas nama "${qrRow.label_nama}" dan tidak dapat digunakan oleh akun "${dbUser.full_name}". Gunakan QR milik Anda sendiri.`,
+          { code: 'QR_OWNER_MISMATCH' }
+        );
+      }
+
+      if (Number(qrRow.is_active) !== 1) {
+        return sendError(
+          res,
+          403,
+          'QR Code Anda sedang berstatus nonaktif. Hubungi Administrator Desa untuk mengaktifkan kembali.',
+          { code: 'QR_DISABLED' }
+        );
+      }
+
+      // Check if this official still has an ACTIVE work session (< 12 hours elapsed)
+      const activeWorkSession = db
+        .prepare(`
+          SELECT * FROM absensi_sesi_kerja
+          WHERE user_id = ? AND is_active = 1 AND expires_at_epoch > ?
+          ORDER BY id DESC LIMIT 1
+        `)
+        .get(dbUser.id, nowSec);
+
+      if (activeWorkSession) {
+        const remSec = Number(activeWorkSession.expires_at_epoch) - nowSec;
+        const remHours = Math.floor(remSec / 3600);
+        const remMins = Math.ceil((remSec % 3600) / 60);
+        return sendError(
+          res,
+          409,
+          `Sesi kerja Anda masih aktif (mulai ${activeWorkSession.waktu_mulai}, berakhir ${activeWorkSession.waktu_berakhir} — sisa ${remHours} jam ${remMins} menit). QR tetap sama dan dapat dipindai kembali setelah sesi 12 jam berakhir.`,
+          {
+            code: 'ALREADY_ATTENDED',
+            session_uid: activeWorkSession.session_uid,
+            waktu_mulai: activeWorkSession.waktu_mulai,
+            waktu_berakhir: activeWorkSession.waktu_berakhir,
+            remaining_seconds: remSec,
+          }
+        );
+      }
+
+      // Load configurable work session duration (default 12 hours) & work start rule
+      const cfg =
+        db.prepare('SELECT * FROM pengaturan_absensi WHERE id = 1').get() || {
+          durasi_sesi_jam: 12,
+          jam_masuk_baku: '08:00',
+          toleransi_menit: 15,
+        };
+      const durasiJam = Number(cfg.durasi_sesi_jam || 12);
+      const rawLate = computeLatenessMinutes(cfg.jam_masuk_baku || '08:00', now);
+      const terlambatMenit =
+        rawLate > Number(cfg.toleransi_menit || 0) ? rawLate : 0;
+      const statusKehadiran = terlambatMenit > 0 ? 'Terlambat' : 'Hadir';
+
+      const tanggalMulai = todayLocalYmd(now);
+      const waktuMulai = nowLocalIso(now);
+      const endDate = new Date(now.getTime() + durasiJam * 3600 * 1000);
+      const waktuBerakhir = nowLocalIso(endDate);
+      const expiresSec = nowSec + durasiJam * 3600;
+      const sessionUid = `WRK-${tanggalMulai.replace(/-/g, '')}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+      // 1. Insert attendance record (`absensi`) preserving full history compatibility
+      const absInfo = db
+        .prepare(`
+          INSERT INTO absensi (
+            user_id, jenis, latitude, longitude, jarak_meter, lokasi_valid,
+            foto_url, catatan, metode, perangkat_qr_id, tanggal,
+            status_kehadiran, terlambat_menit, waktu_absen
+          )
+          VALUES (?, 'MASUK', ?, ?, 0, 1, NULL, ?, 'QR_PERMANEN', ?, ?, ?, ?, ?)
+        `)
+        .run(
+          dbUser.id,
+          config.office.lat,
+          config.office.lng,
+          catatan,
+          qrRow.id,
+          tanggalMulai,
+          statusKehadiran,
+          terlambatMenit,
+          waktuMulai
+        );
+
+      // 2. Insert 12-hour Work Session (`absensi_sesi_kerja`)
+      const sesInfo = db
+        .prepare(`
+          INSERT INTO absensi_sesi_kerja (
+            session_uid, user_id, qr_id, absensi_id, tanggal_mulai,
+            waktu_mulai, waktu_berakhir, starts_at_epoch, expires_at_epoch,
+            durasi_jam, status_kehadiran, terlambat_menit, is_active, created_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        `)
+        .run(
+          sessionUid,
+          dbUser.id,
+          qrRow.id,
+          absInfo.lastInsertRowid,
+          tanggalMulai,
+          waktuMulai,
+          waktuBerakhir,
+          nowSec,
+          expiresSec,
+          durasiJam,
+          statusKehadiran,
+          terlambatMenit,
+          waktuMulai
+        );
+
+      db.prepare('UPDATE absensi SET work_session_id = ? WHERE id = ?').run(
+        sesInfo.lastInsertRowid,
+        absInfo.lastInsertRowid
+      );
+
+      // 3. Sync daily attendance summary (`absensi_status_harian`)
+      db.prepare(`
+        INSERT INTO absensi_status_harian (user_id, tanggal, status, keterangan, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, tanggal) DO UPDATE SET
+          status = excluded.status,
+          keterangan = excluded.keterangan,
+          updated_at = excluded.updated_at
+      `).run(
+        dbUser.id,
+        tanggalMulai,
+        statusKehadiran,
+        `Sesi Kerja ${durasiJam} Jam (${sessionUid})`,
+        dbUser.id,
+        waktuMulai
+      );
+
+      return sendJson(res, 201, {
+        success: true,
+        message: `Presensi QR berhasil! Sesi kerja aktif selama ${durasiJam} jam.`,
+        data: {
+          id: absInfo.lastInsertRowid,
+          code: 'SUCCESS',
+          session_uid: sessionUid,
+          judul_sesi: `Sesi Kerja ${durasiJam} Jam (${sessionUid})`,
+          full_name: dbUser.full_name,
+          jabatan: dbUser.jabatan,
+          nipd: dbUser.nipd,
+          metode: 'QR_PERMANEN',
+          status_kehadiran: statusKehadiran,
+          terlambat_menit: terlambatMenit,
+          waktu_absen: waktuMulai,
+          waktu_mulai: waktuMulai,
+          waktu_berakhir: waktuBerakhir,
+          durasi_jam: durasiJam,
+          starts_at_epoch: nowSec,
+          expires_at_epoch: expiresSec,
+        },
+      });
+    }
 
     if (!qrToken || !qrToken.startsWith('CBNQR.')) {
       return sendError(res, 400, 'QR Code tidak valid atau bukan QR Presensi Desa Cibinuang.', {
@@ -1812,6 +2031,8 @@ async function handleRequest(req, res) {
       total_pemerintahan: db.prepare('SELECT COUNT(*) AS c FROM pemerintahan').get().c,
       total_lembaga: db.prepare('SELECT COUNT(*) AS c FROM lembaga').get().c,
       total_umkm: db.prepare('SELECT COUNT(*) AS c FROM umkm').get().c,
+      total_galeri: db.prepare('SELECT COUNT(*) AS c FROM galeri_foto').get().c,
+      total_qr_perangkat: db.prepare('SELECT COUNT(*) AS c FROM perangkat_qr_codes WHERE is_active = 1').get().c,
       qr_session_active: Boolean(activeQr),
     };
     return sendJson(res, 200, { success: true, data: summary });
@@ -1959,7 +2180,10 @@ async function handleRequest(req, res) {
     if (!judul || !isiLengkap) {
       return sendError(res, 400, 'Judul dan isi berita wajib diisi.');
     }
-    const gambarUrl = parseFotoFromRequest(fields, files, 'berita');
+    const uploadedGambar = parseFotoFromRequest(fields, files, 'berita');
+    const gambarUrl =
+      uploadedGambar ||
+      (fields.gambar_url ? String(fields.gambar_url).trim() : null);
     const info = db
       .prepare(`
         INSERT INTO berita (judul, tanggal, snippet, isi_lengkap, gambar_url, is_published)
@@ -1991,10 +2215,22 @@ async function handleRequest(req, res) {
       if (!authUser) return;
       const existing = db.prepare('SELECT * FROM berita WHERE id = ?').get(id);
       if (!existing) return sendError(res, 404, 'Berita tidak ditemukan.');
-      const { fields } = await parseRequestBody(req);
+      const { fields, files } = await parseRequestBody(req);
+      let gambarUrl = existing.gambar_url;
+      const uploadedGambar = parseFotoFromRequest(fields, files, 'berita');
+      if (uploadedGambar) {
+        deleteUploadedFile(existing.gambar_url);
+        gambarUrl = uploadedGambar;
+      } else if (fields.remove_foto === true || fields.remove_foto === '1') {
+        deleteUploadedFile(existing.gambar_url);
+        gambarUrl = null;
+      } else if (fields.gambar_url !== undefined) {
+        gambarUrl = fields.gambar_url ? String(fields.gambar_url).trim() : null;
+      }
+
       db.prepare(`
         UPDATE berita
-        SET judul = ?, tanggal = ?, snippet = ?, isi_lengkap = ?, is_published = ?,
+        SET judul = ?, tanggal = ?, snippet = ?, isi_lengkap = ?, gambar_url = ?, is_published = ?,
             updated_at = datetime('now', 'localtime')
         WHERE id = ?
       `).run(
@@ -2004,6 +2240,7 @@ async function handleRequest(req, res) {
         fields.isi_lengkap !== undefined
           ? String(fields.isi_lengkap).trim()
           : existing.isi_lengkap,
+        gambarUrl,
         fields.is_published !== undefined
           ? fields.is_published
             ? 1
@@ -2546,6 +2783,437 @@ async function handleRequest(req, res) {
     });
     fs.createReadStream(target).pipe(res);
     return;
+  }
+
+  // ==================== GALERI FOTO / MANAJEMEN FOTO DESA (ADMIN ONLY) ====================
+  if (method === 'POST' && pathname === '/api/admin/galeri') {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const { fields, files } = await parseRequestBody(req);
+    const judul = String(fields.judul || '').trim();
+    const deskripsi = String(fields.deskripsi || '').trim();
+    const kategori = String(fields.kategori || 'Kegiatan desa').trim();
+    const penempatan = String(fields.penempatan || 'galeri').trim();
+    const urutan = Number.isFinite(Number(fields.urutan)) ? Number(fields.urutan) : 0;
+    const isFeatured =
+      fields.is_featured === true || fields.is_featured === 1 || fields.is_featured === '1'
+        ? 1
+        : 0;
+    const aktif =
+      fields.aktif === false || fields.aktif === 0 || fields.aktif === '0' ? 0 : 1;
+
+    if (!judul) {
+      return sendError(res, 400, 'Judul foto wajib diisi.');
+    }
+
+    const uploadedFoto = parseFotoFromRequest(fields, files, 'galeri');
+    const fotoUrl =
+      uploadedFoto ||
+      (fields.foto_url && String(fields.foto_url).trim()
+        ? String(fields.foto_url).trim()
+        : null);
+    if (!fotoUrl) {
+      return sendError(res, 400, 'File foto wajib diunggah atau diisi URL gambarnya.');
+    }
+
+    const waktuStr = nowLocalIso();
+    const info = db
+      .prepare(`
+        INSERT INTO galeri_foto (
+          judul, deskripsi, kategori, penempatan, foto_url, storage_path,
+          urutan, is_featured, aktif, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        judul,
+        deskripsi,
+        kategori,
+        penempatan,
+        fotoUrl,
+        uploadedFoto || null,
+        urutan,
+        isFeatured,
+        aktif,
+        waktuStr,
+        waktuStr
+      );
+
+    const created = db
+      .prepare('SELECT * FROM galeri_foto WHERE id = ?')
+      .get(info.lastInsertRowid);
+    return sendJson(res, 201, {
+      success: true,
+      message: 'Foto berhasil ditambahkan ke Galeri Desa.',
+      data: created,
+    });
+  }
+
+  const adminGaleriMatch = pathname.match(/^\/api\/admin\/galeri\/(\d+)$/);
+  if (adminGaleriMatch) {
+    const id = Number(adminGaleriMatch[1]);
+    if (method === 'PUT' || method === 'PATCH') {
+      const admin = requireAdmin(req, res);
+      if (!admin) return;
+      const existing = db.prepare('SELECT * FROM galeri_foto WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Foto tidak ditemukan.');
+
+      const { fields, files } = await parseRequestBody(req);
+      let nextFoto = existing.foto_url;
+      let nextStorage = existing.storage_path;
+      const uploaded = parseFotoFromRequest(fields, files, 'galeri');
+      if (uploaded) {
+        deleteUploadedFile(existing.storage_path || existing.foto_url);
+        nextFoto = uploaded;
+        nextStorage = uploaded;
+      } else if (fields.foto_url !== undefined && String(fields.foto_url).trim()) {
+        nextFoto = String(fields.foto_url).trim();
+      }
+
+      const nextJudul =
+        fields.judul !== undefined ? String(fields.judul).trim() : existing.judul;
+      if (!nextJudul) return sendError(res, 400, 'Judul foto tidak boleh kosong.');
+
+      db.prepare(`
+        UPDATE galeri_foto
+        SET judul = ?, deskripsi = ?, kategori = ?, penempatan = ?, foto_url = ?,
+            storage_path = ?, urutan = ?, is_featured = ?, aktif = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        nextJudul,
+        fields.deskripsi !== undefined
+          ? String(fields.deskripsi).trim()
+          : existing.deskripsi,
+        fields.kategori !== undefined
+          ? String(fields.kategori).trim()
+          : existing.kategori,
+        fields.penempatan !== undefined
+          ? String(fields.penempatan).trim()
+          : existing.penempatan,
+        nextFoto,
+        nextStorage,
+        fields.urutan !== undefined ? Number(fields.urutan) : existing.urutan,
+        fields.is_featured !== undefined
+          ? fields.is_featured === true ||
+            fields.is_featured === 1 ||
+            fields.is_featured === '1'
+            ? 1
+            : 0
+          : existing.is_featured,
+        fields.aktif !== undefined
+          ? fields.aktif === false || fields.aktif === 0 || fields.aktif === '0'
+            ? 0
+            : 1
+          : existing.aktif,
+        nowLocalIso(),
+        id
+      );
+
+      const updated = db.prepare('SELECT * FROM galeri_foto WHERE id = ?').get(id);
+      return sendJson(res, 200, {
+        success: true,
+        message: 'Data foto berhasil diperbarui.',
+        data: updated,
+      });
+    }
+
+    if (method === 'DELETE') {
+      const admin = requireAdmin(req, res);
+      if (!admin) return;
+      const existing = db.prepare('SELECT * FROM galeri_foto WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Foto tidak ditemukan.');
+      db.prepare('DELETE FROM galeri_foto WHERE id = ?').run(id);
+      deleteUploadedFile(existing.storage_path || existing.foto_url);
+      return sendJson(res, 200, { success: true, message: 'Foto dihapus dari galeri.' });
+    }
+  }
+
+  // ==================== MANAJEMEN QR PERMANEN PERANGKAT DESA & SESI KERJA 12 JAM ====================
+
+  // Sync helper: ensure every official in `pemerintahan` has a matching `users` login row so unlimited officials can receive permanent QRs
+  function syncPemerintahanToUsers() {
+    const pemRows = db.prepare('SELECT * FROM pemerintahan ORDER BY urutan ASC, id ASC').all();
+    const allUsers = db.prepare('SELECT * FROM users').all();
+    for (const p of pemRows) {
+      const baseName = String(p.nama || '').split(',')[0].trim().toLowerCase();
+      const matched = allUsers.find((u) =>
+        String(u.full_name || '').split(',')[0].trim().toLowerCase() === baseName
+      );
+      if (!matched) {
+        const slug =
+          baseName.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'perangkat';
+        const uname = `${slug}_${p.id}`;
+        const nipd = `CBN-SOTK-${String(p.id).padStart(3, '0')}`;
+        db.prepare(`
+          INSERT OR IGNORE INTO users (username, nipd, password_hash, full_name, jabatan, role, aktif)
+          VALUES (?, ?, ?, ?, ?, 'perangkat', ?)
+        `).run(uname, nipd, hashPassword('123456'), p.nama, p.jabatan, p.aktif);
+      }
+    }
+  }
+
+  function generatePermanentStaffQrToken() {
+    const uid = `PRF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const secret = crypto.randomBytes(20).toString('hex');
+    return { qrUid: uid, qrToken: `CBNSTF.${uid}.${secret}` };
+  }
+
+  // Perangkat / Staff: Get MY permanent QR status & MY active 12-hour work session
+  if (method === 'GET' && pathname === '/api/absensi/my-session') {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    db.prepare(`
+      UPDATE absensi_sesi_kerja
+      SET is_active = 0, ended_at_epoch = COALESCE(ended_at_epoch, expires_at_epoch)
+      WHERE is_active = 1 AND expires_at_epoch <= ?
+    `).run(nowSec);
+
+    const myQr = db
+      .prepare('SELECT id, qr_uid, label_nama, label_jabatan, is_active, created_at FROM perangkat_qr_codes WHERE user_id = ?')
+      .get(authUser.sub);
+
+    const activeSes = db
+      .prepare('SELECT * FROM absensi_sesi_kerja WHERE user_id = ? AND is_active = 1 AND expires_at_epoch > ? ORDER BY id DESC LIMIT 1')
+      .get(authUser.sub, nowSec);
+
+    const cfg = db.prepare('SELECT * FROM pengaturan_absensi WHERE id = 1').get();
+
+    return sendJson(res, 200, {
+      success: true,
+      data: {
+        has_permanent_qr: Boolean(myQr),
+        qr_active: myQr ? Number(myQr.is_active) === 1 : false,
+        qr_uid: myQr ? myQr.qr_uid : null,
+        active_work_session: activeSes
+          ? {
+              ...activeSes,
+              remaining_seconds: Math.max(0, Number(activeSes.expires_at_epoch) - nowSec),
+            }
+          : null,
+        durasi_sesi_jam: cfg ? Number(cfg.durasi_sesi_jam) : 12,
+        server_now_epoch: nowSec,
+      },
+    });
+  }
+
+  // Admin: List all officials + their permanent QR + live 12h work session status + recent work session history
+  if (method === 'GET' && pathname === '/api/admin/qr-perangkat') {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+
+    syncPemerintahanToUsers();
+    const nowSec = Math.floor(Date.now() / 1000);
+    db.prepare(`
+      UPDATE absensi_sesi_kerja
+      SET is_active = 0, ended_at_epoch = COALESCE(ended_at_epoch, expires_at_epoch)
+      WHERE is_active = 1 AND expires_at_epoch <= ?
+    `).run(nowSec);
+
+    const staffUsers = db
+      .prepare('SELECT id, username, nipd, full_name, jabatan, role, aktif FROM users ORDER BY id ASC')
+      .all();
+    const qrRows = db.prepare('SELECT * FROM perangkat_qr_codes').all();
+    const activeSessions = db
+      .prepare('SELECT * FROM absensi_sesi_kerja WHERE is_active = 1 AND expires_at_epoch > ?')
+      .all(nowSec);
+    const recentSessions = db
+      .prepare(`
+        SELECT s.*, u.full_name, u.jabatan, u.nipd
+        FROM absensi_sesi_kerja s
+        JOIN users u ON u.id = s.user_id
+        ORDER BY s.id DESC LIMIT 40
+      `)
+      .all();
+    const settings =
+      db.prepare('SELECT * FROM pengaturan_absensi WHERE id = 1').get() || {
+        durasi_sesi_jam: 12,
+        jam_masuk_baku: '08:00',
+        toleransi_menit: 15,
+      };
+
+    const staffWithQr = staffUsers.map((u) => {
+      const qr = qrRows.find((q) => Number(q.user_id) === Number(u.id)) || null;
+      const ses =
+        activeSessions.find((s) => Number(s.user_id) === Number(u.id)) || null;
+      const totalSessions = db
+        .prepare('SELECT COUNT(*) AS c FROM absensi_sesi_kerja WHERE user_id = ?')
+        .get(u.id).c;
+      return {
+        user_id: u.id,
+        username: u.username,
+        nipd: u.nipd || '-',
+        full_name: u.full_name,
+        jabatan: u.jabatan,
+        role: u.role,
+        user_aktif: Number(u.aktif) === 1,
+        has_qr: Boolean(qr),
+        qr: qr
+          ? {
+              id: qr.id,
+              qr_uid: qr.qr_uid,
+              qr_token: qr.qr_token,
+              is_active: Number(qr.is_active) === 1,
+              revoked_count: qr.revoked_count,
+              created_at: qr.created_at,
+              updated_at: qr.updated_at,
+            }
+          : null,
+        active_session: ses
+          ? {
+              session_uid: ses.session_uid,
+              waktu_mulai: ses.waktu_mulai,
+              waktu_berakhir: ses.waktu_berakhir,
+              durasi_jam: ses.durasi_jam,
+              status_kehadiran: ses.status_kehadiran,
+              remaining_seconds: Math.max(0, Number(ses.expires_at_epoch) - nowSec),
+            }
+          : null,
+        total_sesi_tercatat: totalSessions,
+      };
+    });
+
+    return sendJson(res, 200, {
+      success: true,
+      data: {
+        settings,
+        server_now_epoch: nowSec,
+        perangkat: staffWithQr,
+        recent_work_sessions: recentSessions,
+      },
+    });
+  }
+
+  // Admin: Generate permanent QR for 1 official, selected officials (`user_ids: [...]`), OR ALL officials (`all: true`)
+  // Optional `regenerate: true` revokes old leaked QR and issues a new permanent QR.
+  if (method === 'POST' && pathname === '/api/admin/qr-perangkat/generate') {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+
+    syncPemerintahanToUsers();
+    const { fields } = await parseRequestBody(req);
+    const regenerate = fields.regenerate === true || fields.regenerate === '1';
+    const generateAll =
+      fields.all === true || fields.all === '1' || fields.mode === 'all';
+    let targetIds = [];
+
+    if (generateAll) {
+      targetIds = db
+        .prepare('SELECT id FROM users WHERE aktif = 1 ORDER BY id ASC')
+        .all()
+        .map((r) => Number(r.id));
+    } else if (Array.isArray(fields.user_ids)) {
+      targetIds = fields.user_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    } else if (fields.user_id) {
+      targetIds = [Number(fields.user_id)];
+    }
+
+    if (targetIds.length === 0) {
+      return sendError(res, 400, 'Pilih minimal satu perangkat desa untuk dibuatkan QR Code.');
+    }
+
+    const waktuStr = nowLocalIso();
+    let createdCount = 0;
+    let skippedExistingCount = 0;
+
+    for (const uid of targetIds) {
+      const u = db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
+      if (!u) continue;
+      const existingQr = db
+        .prepare('SELECT * FROM perangkat_qr_codes WHERE user_id = ?')
+        .get(uid);
+
+      if (existingQr && !regenerate) {
+        // Keep existing permanent QR unchanged! Just ensure it's active if requested.
+        skippedExistingCount++;
+        continue;
+      }
+
+      const { qrUid, qrToken } = generatePermanentStaffQrToken();
+      if (existingQr && regenerate) {
+        db.prepare(`
+          UPDATE perangkat_qr_codes
+          SET qr_uid = ?, qr_token = ?, label_nama = ?, label_jabatan = ?,
+              is_active = 1, revoked_count = revoked_count + 1, updated_at = ?
+          WHERE id = ?
+        `).run(qrUid, qrToken, u.full_name, u.jabatan, waktuStr, existingQr.id);
+        createdCount++;
+      } else {
+        db.prepare(`
+          INSERT INTO perangkat_qr_codes (
+            user_id, qr_uid, qr_token, label_nama, label_jabatan,
+            is_active, created_by, created_at, updated_at
+          )
+          VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+        `).run(uid, qrUid, qrToken, u.full_name, u.jabatan, admin.sub, waktuStr, waktuStr);
+        createdCount++;
+      }
+    }
+
+    return sendJson(res, 201, {
+      success: true,
+      message:
+        createdCount > 0
+          ? `Berhasil menerbitkan ${createdCount} QR Permanen Perangkat Desa${skippedExistingCount > 0 ? ` (${skippedExistingCount} QR lama tetap dipertahankan)` : ''}.`
+          : `Seluruh ${skippedExistingCount} perangkat terpilih sudah memiliki QR Permanen aktif.`,
+      data: { created_count: createdCount, kept_existing_count: skippedExistingCount },
+    });
+  }
+
+  // Admin: Toggle Active / Inactive status of a permanent QR (`PATCH /api/admin/qr-perangkat/:id/toggle`)
+  const toggleQrMatch = pathname.match(/^\/api\/admin\/qr-perangkat\/(\d+)\/toggle$/);
+  if (method === 'PATCH' && toggleQrMatch) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const qrId = Number(toggleQrMatch[1]);
+    const existing = db.prepare('SELECT * FROM perangkat_qr_codes WHERE id = ?').get(qrId);
+    if (!existing) return sendError(res, 404, 'Data QR perangkat tidak ditemukan.');
+    const { fields } = await parseRequestBody(req);
+    const nextActive =
+      fields.is_active !== undefined
+        ? fields.is_active
+          ? 1
+          : 0
+        : existing.is_active === 1
+          ? 0
+          : 1;
+    db.prepare(
+      'UPDATE perangkat_qr_codes SET is_active = ?, updated_at = ? WHERE id = ?'
+    ).run(nextActive, nowLocalIso(), qrId);
+    return sendJson(res, 200, {
+      success: true,
+      message: nextActive
+        ? `QR Permanen milik ${existing.label_nama} diaktifkan kembali.`
+        : `QR Permanen milik ${existing.label_nama} dinonaktifkan.`,
+      data: { id: qrId, is_active: Boolean(nextActive) },
+    });
+  }
+
+  // Admin: Update Work Session Settings (e.g. 12-hour max work session duration, start time, tolerance)
+  if (method === 'PUT' && pathname === '/api/admin/qr-perangkat/settings') {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const { fields } = await parseRequestBody(req);
+    const durasi = Number(fields.durasi_sesi_jam ?? 12);
+    if (!Number.isInteger(durasi) || durasi < 1 || durasi > 24) {
+      return sendError(res, 400, 'Durasi sesi kerja harus antara 1 sampai 24 jam (standar 12 jam).');
+    }
+    const jamMasuk = String(fields.jam_masuk_baku || '08:00').trim();
+    const toleransi = Math.max(0, Number(fields.toleransi_menit ?? 15));
+    db.prepare(`
+      INSERT INTO pengaturan_absensi (id, durasi_sesi_jam, jam_masuk_baku, toleransi_menit, updated_at)
+      VALUES (1, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        durasi_sesi_jam = excluded.durasi_sesi_jam,
+        jam_masuk_baku = excluded.jam_masuk_baku,
+        toleransi_menit = excluded.toleransi_menit,
+        updated_at = excluded.updated_at
+    `).run(durasi, jamMasuk, toleransi, nowLocalIso());
+    return sendJson(res, 200, {
+      success: true,
+      message: `Konfigurasi sesi kerja (${durasi} jam) berhasil disimpan.`,
+      data: { durasi_sesi_jam: durasi, jam_masuk_baku: jamMasuk, toleransi_menit: toleransi },
+    });
   }
 
   return sendError(res, 404, `Endpoint ${method} ${pathname} tidak ditemukan.`);

@@ -6,11 +6,13 @@ import '../services/weather_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/desa_image.dart';
 import '../widgets/hero_section.dart';
 import '../widgets/info_section.dart';
 import '../widgets/page_transitions.dart';
 import '../widgets/scroll_motion.dart';
 import '../widgets/umkm_catalog_section.dart';
+import '../widgets/village_gallery_section.dart';
 import '../widgets/weather_widgets.dart';
 import 'absensi_screen.dart';
 import 'admin_dashboard_screen.dart';
@@ -158,6 +160,16 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: const EdgeInsets.symmetric(vertical: 56),
             child: ContentContainer(
               child: _buildVillageProfileSection(context),
+            ),
+          ),
+
+          // 7B. GALERI & DOKUMENTASI VISUAL DESA CIBINUANG (Dikelola dari Admin, Lightbox Internal)
+          Container(
+            width: double.infinity,
+            color: AppTheme.cream,
+            padding: const EdgeInsets.only(bottom: 52),
+            child: const ContentContainer(
+              child: VillageGallerySection(),
             ),
           ),
 
@@ -396,16 +408,20 @@ class _HomeScreenState extends State<HomeScreen> {
                   maxShift: 22,
                   child: Transform.scale(
                     scale: 1.12,
-                    child: Image.network(
-                      AppTheme.paddyFieldPhotoUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: AppTheme.sageGreen,
-                        child: const Center(
-                          child: Icon(Icons.landscape_outlined,
-                              size: 52, color: AppTheme.forestGreen),
-                        ),
-                      ),
+                    child: ListenableBuilder(
+                      listenable: GalleryPhotoCache.instance,
+                      builder: (context, _) {
+                        final url = GalleryPhotoCache.instance
+                            .resolvePlacementUrl(
+                                'profil', AppTheme.paddyFieldPhotoUrl);
+                        return DesaImage(
+                          imageUrl: url,
+                          title: 'Profil Wilayah Desa Cibinuang',
+                          enableLightboxOnTap: true,
+                          fit: BoxFit.cover,
+                          cacheWidth: 1100,
+                        );
+                      },
                     ),
                   ),
                 ),

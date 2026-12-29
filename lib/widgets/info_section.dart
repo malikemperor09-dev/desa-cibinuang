@@ -3,6 +3,7 @@ import '../screens/berita_screen.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'common_widgets.dart';
+import 'desa_image.dart';
 import 'page_transitions.dart';
 import 'scroll_motion.dart';
 
@@ -247,21 +248,20 @@ class _InfoSectionState extends State<InfoSection> {
                     SizedBox(
                       height: 224,
                       width: double.infinity,
-                      child: Image.network(
-                        customGambar.isNotEmpty
-                            ? customGambar
-                            : AppTheme.communityPhotoUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Container(
-                          color: AppTheme.forestGreen,
-                          child: const Center(
-                            child: Icon(
-                              Icons.landscape_outlined,
-                              color: AppTheme.warmSand,
-                              size: 44,
-                            ),
-                          ),
-                        ),
+                      child: ListenableBuilder(
+                        listenable: GalleryPhotoCache.instance,
+                        builder: (context, _) {
+                          final fallbackBerita = GalleryPhotoCache.instance
+                              .resolvePlacementUrl(
+                                  'berita_utama', AppTheme.communityPhotoUrl);
+                          return DesaImage(
+                            imageUrl: customGambar.isNotEmpty
+                                ? customGambar
+                                : fallbackBerita,
+                            fit: BoxFit.cover,
+                            cacheWidth: 1000,
+                          );
+                        },
                       ),
                     ),
                     Positioned(

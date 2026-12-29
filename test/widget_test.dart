@@ -15,7 +15,9 @@ import 'package:desa_cibinuang_app/screens/portal_warga_screen.dart';
 import 'package:desa_cibinuang_app/screens/peta_desa_screen.dart';
 import 'package:desa_cibinuang_app/screens/absensi_screen.dart';
 import 'package:desa_cibinuang_app/screens/admin_dashboard_screen.dart';
+import 'package:desa_cibinuang_app/services/zip_builder.dart';
 import 'package:desa_cibinuang_app/widgets/umkm_catalog_section.dart';
+import 'package:desa_cibinuang_app/widgets/village_gallery_section.dart';
 
 // 1x1 transparent PNG
 final _kTransparentImage = base64Decode(
@@ -320,6 +322,75 @@ class _MockHttpRequest implements HttpClientRequest {
         ]
       });
     }
+    if (p.endsWith('/api/galeri')) {
+      return _MockHttpResponse.json({
+        'data': [
+          {
+            'id': 1,
+            'judul': 'Pelayanan Terpadu Balai Desa Cibinuang',
+            'deskripsi': 'Dokumentasi kegiatan pelayanan warga.',
+            'kategori': 'Pelayanan masyarakat',
+            'penempatan': 'galeri',
+            'foto_url': 'https://desa-cibinuang-resmi.web.app/icons/Icon-192.png',
+            'urutan': 1,
+            'is_unggulan': 1,
+            'aktif': 1,
+          },
+          {
+            'id': 2,
+            'judul': 'Musyawarah Pembangunan Desa Cibinuang',
+            'deskripsi': 'Partisipasi aktif perangkat dan warga.',
+            'kategori': 'Kegiatan desa',
+            'penempatan': 'hero',
+            'foto_url': 'https://desa-cibinuang-resmi.web.app/icons/Icon-512.png',
+            'urutan': 2,
+            'is_unggulan': 1,
+            'aktif': 1,
+          },
+        ]
+      });
+    }
+    if (p.endsWith('/api/absensi/my-session')) {
+      return _MockHttpResponse.json({
+        'data': {
+          'has_permanent_qr': true,
+          'qr_active': true,
+          'qr_uid': 'PRF-001A2B3C',
+          'active_work_session': null,
+          'durasi_sesi_jam': 12,
+        }
+      });
+    }
+    if (p.endsWith('/api/admin/qr-perangkat')) {
+      return _MockHttpResponse.json({
+        'data': {
+          'settings': {
+            'durasi_sesi_jam': 12,
+            'jam_masuk_baku': '08:00',
+            'toleransi_menit': 15,
+          },
+          'perangkat': [
+            {
+              'user_id': 2,
+              'username': 'asep',
+              'nipd': '198804112015021001',
+              'full_name': 'Asep Hendra, S.IP',
+              'jabatan': 'Sekretaris Desa',
+              'has_qr': true,
+              'qr': {
+                'id': 1,
+                'qr_uid': 'PRF-001A2B3C',
+                'qr_token': 'CBNSTF.PRF-001A2B3C.99887766554433221100AABBCCDDEEFF',
+                'is_active': true,
+              },
+              'active_session': null,
+              'total_sesi_tercatat': 1,
+            }
+          ],
+          'recent_work_sessions': [],
+        }
+      });
+    }
     // Image / map tile requests
     return _MockHttpResponse.bytes(_kTransparentImage, contentType: 'image/png');
   }
@@ -546,5 +617,39 @@ void main() {
     // Footer must include Android Download section
     expect(find.text('Unduh Aplikasi Android'), findsOneWidget);
     expect(find.text('Download untuk Android'), findsOneWidget);
+  });
+
+  testWidgets('VillageGallerySection renders Admin-managed photos and ZipBuilder creates valid PKZIP archive',
+      (WidgetTester tester) async {
+    final zipBytes = ZipBuilder.createZip({
+      'QR-Asep.png': _kTransparentImage,
+      'QR-Siti.png': _kTransparentImage,
+    });
+    // PKZIP local file header signature 0x04034b50 ("PK\x03\x04")
+    expect(zipBytes.length, greaterThan(60));
+    expect(zipBytes[0], 0x50);
+    expect(zipBytes[1], 0x4B);
+    expect(zipBytes[2], 0x03);
+    expect(zipBytes[3], 0x04);
+
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(),
+        home: const HomeScreen(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 700));
+
+    expect(find.byType(VillageGallerySection), findsOneWidget);
+    expect(find.text('Galeri Desa Cibinuang'), findsOneWidget);
+    expect(find.text('Pelayanan Terpadu Balai Desa Cibinuang'), findsOneWidget);
   });
 }

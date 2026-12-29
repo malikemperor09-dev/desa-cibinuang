@@ -3,6 +3,7 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/desa_image.dart';
 import '../widgets/scroll_motion.dart';
 
 class ProfilDesaScreen extends StatefulWidget {
@@ -20,6 +21,7 @@ class _ProfilDesaScreenState extends State<ProfilDesaScreen> {
   @override
   void initState() {
     super.initState();
+    GalleryPhotoCache.instance.ensureLoaded();
     _loadProfil();
   }
 
@@ -135,16 +137,21 @@ class _ProfilDesaScreenState extends State<ProfilDesaScreen> {
             child: SizedBox(
               height: 220,
               width: double.infinity,
-              child: Image.network(
-                AppTheme.paddyFieldPhotoUrl,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
-                  color: AppTheme.sageGreen,
-                  child: const Center(
-                    child: Icon(Icons.landscape_outlined,
-                        color: AppTheme.forestGreen, size: 42),
-                  ),
-                ),
+              child: ListenableBuilder(
+                listenable: GalleryPhotoCache.instance,
+                builder: (context, _) {
+                  final url = GalleryPhotoCache.instance.resolvePlacementUrl(
+                    'profil',
+                    AppTheme.paddyFieldPhotoUrl,
+                  );
+                  return DesaImage(
+                    imageUrl: url,
+                    title: 'Profil & Sejarah Desa Cibinuang',
+                    enableLightboxOnTap: true,
+                    fit: BoxFit.cover,
+                    cacheWidth: 1100,
+                  );
+                },
               ),
             ),
           ),

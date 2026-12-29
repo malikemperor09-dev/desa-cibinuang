@@ -689,6 +689,28 @@ Deno.serve(async (req: Request) => {
       return jsonRes(req, 200, { success: true, data: data || [] });
     }
 
+    if (method === "GET" && pathname === "/api/galeri") {
+      const user = await extractUser(req);
+      const includeInactive = url.searchParams.get("all") === "1" && Boolean(user);
+      const kategori = (url.searchParams.get("kategori") || "").trim();
+      const penempatan = (url.searchParams.get("penempatan") || "").trim();
+      const q = (url.searchParams.get("q") || "").trim();
+
+      let query = supabase
+        .from("galeri_foto")
+        .select("*")
+        .order("is_featured", { ascending: false })
+        .order("urutan", { ascending: true })
+        .order("id", { ascending: false });
+      if (!includeInactive) query = query.eq("aktif", 1);
+      if (kategori && kategori !== "semua") query = query.eq("kategori", kategori);
+      if (penempatan && penempatan !== "semua") query = query.eq("penempatan", penempatan);
+      if (q) query = query.or(`judul.ilike.%${q}%,deskripsi.ilike.%${q}%,kategori.ilike.%${q}%`);
+
+      const { data } = await query;
+      return jsonRes(req, 200, { success: true, data: data || [] });
+    }
+
     // 4. Privacy-by-Design Citizen Tracking (`/api/lacak`)
     if (method === "POST" && pathname === "/api/lacak") {
       const rl = checkRateLimit(`lacak:${getClientIp(req)}`, 20, 15 * 60 * 1000);
@@ -1080,6 +1102,162 @@ Deno.serve(async (req: Request) => {
       const fields = await parseBody(req);
       const qrToken = String(fields.qr_token || "").trim();
       const catatan = fields.catatan ? String(fields.catatan).trim() : null;
+
+      // ==================== NEW: PERMANENT UNIQUE STAFF QR + 12-HOUR WORK SESSION ====================
+      if (qrToken.startsWith("CBNSTF.")) {
+        const now = new Date();
+        const nowSec = Math.floor(now.getTime() / 1000);
+
+        // Expire any past 12-hour work sessions automatically on server time
+        await supabase
+          .from("absensi_sesi_kerja")
+          .update({ is_active: 0, ended_at_epoch: nowSec })
+          .eq("is_active", 1)
+          .lte("expires_at_epoch", nowSec);
+
+        const { data: qrRow } = await supabase
+          .from("perangkat_qr_codes")
+          .select("*")
+          .eq("qr_token", qrToken)
+          .maybeSingle();
+
+        if (!qrRow) {
+          return errRes(req, 400, "QR Code tidak terdaftar atau sudah diganti dengan QR baru.", { code: "INVALID_QR" });
+        }
+
+        // Strict identity verification: QR A cannot be scanned by User B!
+        if (Number(qrRow.user_id) !== Number(dbUser.id)) {
+          return errRes(
+            req,
+            403,
+            `Akses ditolak! QR Code ini terdaftar atas nama "${qrRow.label_nama}" dan tidak dapat digunakan oleh akun "${dbUser.full_name}". Gunakan QR milik Anda sendiri.`,
+            { code: "QR_OWNER_MISMATCH" },
+          );
+        }
+
+        if (Number(qrRow.is_active) !== 1) {
+          return errRes(
+            req,
+            403,
+            "QR Code Anda sedang berstatus nonaktif. Hubungi Administrator Desa untuk mengaktifkan kembali.",
+            { code: "QR_DISABLED" },
+          );
+        }
+
+        // Check active 12-hour work session for this official
+        const { data: activeSes } = await supabase
+          .from("absensi_sesi_kerja")
+          .select("*")
+          .eq("user_id", dbUser.id)
+          .eq("is_active", 1)
+          .gt("expires_at_epoch", nowSec)
+          .order("id", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (activeSes) {
+          const remSec = Number(activeSes.expires_at_epoch) - nowSec;
+          const remH = Math.floor(remSec / 3600);
+          const remM = Math.ceil((remSec % 3600) / 60);
+          return errRes(
+            req,
+            409,
+            `Sesi kerja Anda masih aktif (mulai ${activeSes.waktu_mulai}, berakhir ${activeSes.waktu_berakhir} — sisa ${remH} jam ${remM} menit). QR tetap sama dan dapat dipindai kembali setelah sesi berakhir.`,
+            {
+              code: "ALREADY_ATTENDED",
+              session_uid: activeSes.session_uid,
+              waktu_mulai: activeSes.waktu_mulai,
+              waktu_berakhir: activeSes.waktu_berakhir,
+              remaining_seconds: remSec,
+            },
+          );
+        }
+
+        const { data: cfg } = await supabase.from("pengaturan_absensi").select("*").eq("id", 1).maybeSingle();
+        const durasiJam = Number(cfg?.durasi_sesi_jam || 12);
+        const rawLate = computeLatenessMinutesWib(String(cfg?.jam_masuk_baku || "08:00"), now);
+        const terlambat = rawLate > Number(cfg?.toleransi_menit ?? 15) ? rawLate : 0;
+        const statusKehadiran = terlambat > 0 ? "Terlambat" : "Hadir";
+
+        const tanggalMulai = todayWibYmd(now);
+        const waktuMulai = nowWibIso(now);
+        const waktuBerakhir = nowWibIso(new Date(now.getTime() + durasiJam * 3600 * 1000));
+        const expiresSec = nowSec + durasiJam * 3600;
+        const sessionUid = `WRK-${tanggalMulai.replace(/-/g, "")}-${randomHex(4).toUpperCase()}`;
+
+        const { data: absRow, error: absErr } = await supabase
+          .from("absensi")
+          .insert({
+            user_id: dbUser.id,
+            jenis: "MASUK",
+            latitude: OFFICE.lat,
+            longitude: OFFICE.lng,
+            jarak_meter: 0,
+            lokasi_valid: 1,
+            catatan,
+            metode: "QR_PERMANEN",
+            perangkat_qr_id: qrRow.id,
+            tanggal: tanggalMulai,
+            status_kehadiran: statusKehadiran,
+            terlambat_menit: terlambat,
+            waktu_absen: waktuMulai,
+          })
+          .select("*")
+          .single();
+        if (absErr) return errRes(req, 500, absErr.message);
+
+        const { data: sesRow, error: sesErr } = await supabase
+          .from("absensi_sesi_kerja")
+          .insert({
+            session_uid: sessionUid,
+            user_id: dbUser.id,
+            qr_id: qrRow.id,
+            absensi_id: absRow.id,
+            tanggal_mulai: tanggalMulai,
+            waktu_mulai: waktuMulai,
+            waktu_berakhir: waktuBerakhir,
+            starts_at_epoch: nowSec,
+            expires_at_epoch: expiresSec,
+            durasi_jam: durasiJam,
+            status_kehadiran: statusKehadiran,
+            terlambat_menit: terlambat,
+            is_active: 1,
+          })
+          .select("*")
+          .single();
+        if (sesErr) return errRes(req, 500, sesErr.message);
+
+        await supabase.from("absensi").update({ work_session_id: sesRow.id }).eq("id", absRow.id);
+
+        await supabase.from("absensi_status_harian").upsert({
+          user_id: dbUser.id,
+          tanggal: tanggalMulai,
+          status: statusKehadiran,
+          keterangan: `Sesi Kerja ${durasiJam} Jam (${sessionUid})`,
+          updated_by: dbUser.id,
+          updated_at: waktuMulai,
+        }, { onConflict: "user_id,tanggal" });
+
+        return jsonRes(req, 201, {
+          success: true,
+          message: `Presensi QR berhasil! Sesi kerja aktif selama ${durasiJam} jam.`,
+          data: {
+            ...absRow,
+            code: "SUCCESS",
+            session_uid: sessionUid,
+            judul_sesi: `Sesi Kerja ${durasiJam} Jam (${sessionUid})`,
+            full_name: dbUser.full_name,
+            jabatan: dbUser.jabatan,
+            nipd: dbUser.nipd,
+            waktu_mulai: waktuMulai,
+            waktu_berakhir: waktuBerakhir,
+            durasi_jam: durasiJam,
+            starts_at_epoch: nowSec,
+            expires_at_epoch: expiresSec,
+          },
+        });
+      }
+
       const parts = qrToken.split(".");
       if (parts.length !== 4 || parts[0] !== "CBNQR") {
         return errRes(req, 400, "QR Code tidak valid.", { code: "INVALID_QR" });
@@ -1448,6 +1626,8 @@ Deno.serve(async (req: Request) => {
         { count: total_pemerintahan },
         { count: total_lembaga },
         { count: total_umkm },
+        { count: total_galeri },
+        { count: total_qr_perangkat },
         { data: activeQr },
       ] = await Promise.all([
         supabase.from("pengajuan_surat").select("id", { count: "exact", head: true }),
@@ -1461,6 +1641,8 @@ Deno.serve(async (req: Request) => {
         supabase.from("pemerintahan").select("id", { count: "exact", head: true }),
         supabase.from("lembaga").select("id", { count: "exact", head: true }),
         supabase.from("umkm").select("id", { count: "exact", head: true }),
+        supabase.from("galeri_foto").select("id", { count: "exact", head: true }),
+        supabase.from("perangkat_qr_codes").select("id", { count: "exact", head: true }).eq("is_active", 1),
         supabase.from("qr_absensi_sessions").select("id").eq("is_active", 1).limit(1).maybeSingle(),
       ]);
 
@@ -1478,6 +1660,8 @@ Deno.serve(async (req: Request) => {
           total_pemerintahan: total_pemerintahan || 0,
           total_lembaga: total_lembaga || 0,
           total_umkm: total_umkm || 0,
+          total_galeri: total_galeri || 0,
+          total_qr_perangkat: total_qr_perangkat || 0,
           qr_session_active: Boolean(activeQr),
         },
       });
@@ -1547,7 +1731,8 @@ Deno.serve(async (req: Request) => {
       const isi = String(fields.isi_lengkap || "").trim();
       if (!judul || !isi) return errRes(req, 400, "Judul dan isi berita wajib diisi.");
       const rawFoto = (fields._file_foto as Uint8Array) || (fields.foto_base64 as string) || null;
-      const gambarUrl = await uploadValidatedImage(rawFoto, "berita", false);
+      const uploadedGambar = await uploadValidatedImage(rawFoto, "berita", false);
+      const gambarUrl = uploadedGambar || (fields.gambar_url ? String(fields.gambar_url).trim() : null);
       const { data: created, error } = await supabase
         .from("berita")
         .insert({
@@ -1568,15 +1753,33 @@ Deno.serve(async (req: Request) => {
     if (beritaIdMatch) {
       const id = Number(beritaIdMatch[1]);
       if (method === "PUT") {
+        const { data: ex } = await supabase.from("berita").select("*").eq("id", id).maybeSingle();
+        if (!ex) return errRes(req, 404, "Berita tidak ditemukan.");
         const fields = await parseBody(req);
+        let gambarUrl = ex.gambar_url;
+        const rawFoto = (fields._file_foto as Uint8Array) || (fields.foto_base64 as string) || null;
+        if (rawFoto) {
+          const uploadedGambar = await uploadValidatedImage(rawFoto, "berita", false);
+          if (uploadedGambar) {
+            await deleteStorageObjectByUrl(ex.gambar_url);
+            gambarUrl = uploadedGambar;
+          }
+        } else if (fields.remove_foto === true || fields.remove_foto === "1") {
+          await deleteStorageObjectByUrl(ex.gambar_url);
+          gambarUrl = null;
+        } else if (fields.gambar_url !== undefined) {
+          gambarUrl = fields.gambar_url ? String(fields.gambar_url).trim() : null;
+        }
+
         const { data: updated, error } = await supabase
           .from("berita")
           .update({
-            judul: String(fields.judul || "").trim(),
-            tanggal: String(fields.tanggal || "").trim(),
-            snippet: String(fields.snippet || "").trim(),
-            isi_lengkap: String(fields.isi_lengkap || "").trim(),
-            is_published: fields.is_published ? 1 : 0,
+            judul: fields.judul !== undefined ? String(fields.judul).trim() : ex.judul,
+            tanggal: fields.tanggal !== undefined ? String(fields.tanggal).trim() : ex.tanggal,
+            snippet: fields.snippet !== undefined ? String(fields.snippet).trim() : ex.snippet,
+            isi_lengkap: fields.isi_lengkap !== undefined ? String(fields.isi_lengkap).trim() : ex.isi_lengkap,
+            gambar_url: gambarUrl,
+            is_published: fields.is_published !== undefined ? (fields.is_published ? 1 : 0) : ex.is_published,
             updated_at: new Date().toISOString(),
           })
           .eq("id", id)
@@ -1587,7 +1790,9 @@ Deno.serve(async (req: Request) => {
       }
       if (method === "DELETE") {
         if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+        const { data: ex } = await supabase.from("berita").select("gambar_url").eq("id", id).maybeSingle();
         await supabase.from("berita").delete().eq("id", id);
+        if (ex?.gambar_url) await deleteStorageObjectByUrl(ex.gambar_url);
         return jsonRes(req, 200, { success: true, message: "Berita dihapus." });
       }
     }
@@ -1842,8 +2047,9 @@ Deno.serve(async (req: Request) => {
       if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
       const tables = [
         "profil_desa", "pemerintahan", "lembaga", "berita", "agenda",
-        "jenis_surat", "umkm", "pengajuan_surat", "pengaduan",
-        "absensi", "absensi_status_harian",
+        "jenis_surat", "umkm", "galeri_foto", "pengaturan_absensi",
+        "perangkat_qr_codes", "absensi_sesi_kerja",
+        "pengajuan_surat", "pengaduan", "absensi", "absensi_status_harian",
       ];
       const dump: Record<string, unknown> = {
         exported_at: new Date().toISOString(),
@@ -1881,6 +2087,345 @@ Deno.serve(async (req: Request) => {
           "Content-Type": "application/json; charset=utf-8",
           "Content-Disposition": `attachment; filename="${fname}"`,
         }),
+      });
+    }
+
+    // ==================== GALERI FOTO / MANAJEMEN FOTO DESA CRUD ====================
+    if (method === "POST" && pathname === "/api/admin/galeri") {
+      if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+      const fields = await parseBody(req);
+      const judul = String(fields.judul || "").trim();
+      if (!judul) return errRes(req, 400, "Judul foto wajib diisi.");
+      const rawFoto = (fields._file_foto as Uint8Array) || (fields.foto_base64 as string) || null;
+      const uploadedUrl = await uploadValidatedImage(rawFoto, "galeri", false);
+      const fotoUrl = uploadedUrl || (fields.foto_url ? String(fields.foto_url).trim() : null);
+      if (!fotoUrl) return errRes(req, 400, "File foto wajib diunggah atau diisi URL gambarnya.");
+
+      const { data: created, error } = await supabase
+        .from("galeri_foto")
+        .insert({
+          judul,
+          deskripsi: String(fields.deskripsi || "").trim(),
+          kategori: String(fields.kategori || "Kegiatan desa").trim(),
+          penempatan: String(fields.penempatan || "galeri").trim(),
+          foto_url: fotoUrl,
+          storage_path: uploadedUrl ? fotoUrl.split("/").pop() : null,
+          urutan: Number(fields.urutan || 0),
+          is_featured: fields.is_featured === true || fields.is_featured === 1 || fields.is_featured === "1" ? 1 : 0,
+          aktif: fields.aktif === false || fields.aktif === 0 || fields.aktif === "0" ? 0 : 1,
+        })
+        .select("*")
+        .single();
+      if (error) return errRes(req, 500, error.message);
+      return jsonRes(req, 201, { success: true, message: "Foto berhasil ditambahkan ke Galeri Desa.", data: created });
+    }
+
+    const galeriIdMatch = pathname.match(/^\/api\/admin\/galeri\/(\d+)$/);
+    if (galeriIdMatch) {
+      const id = Number(galeriIdMatch[1]);
+      if (method === "PUT" || method === "PATCH") {
+        if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+        const { data: ex } = await supabase.from("galeri_foto").select("*").eq("id", id).maybeSingle();
+        if (!ex) return errRes(req, 404, "Foto tidak ditemukan.");
+        const fields = await parseBody(req);
+        let fotoUrl = fields.foto_url !== undefined && String(fields.foto_url).trim()
+          ? String(fields.foto_url).trim()
+          : ex.foto_url;
+        let storagePath = ex.storage_path;
+        const rawFoto = (fields._file_foto as Uint8Array) || (fields.foto_base64 as string) || null;
+        if (rawFoto) {
+          const uploadedUrl = await uploadValidatedImage(rawFoto, "galeri", false);
+          if (uploadedUrl) {
+            if (ex.storage_path) {
+              await supabase.storage.from(PUBLIC_BUCKET).remove([String(ex.storage_path)]);
+            }
+            fotoUrl = uploadedUrl;
+            storagePath = uploadedUrl.split("/").pop() || null;
+          }
+        }
+
+        const { data: updated, error } = await supabase
+          .from("galeri_foto")
+          .update({
+            judul: fields.judul !== undefined ? String(fields.judul).trim() : ex.judul,
+            deskripsi: fields.deskripsi !== undefined ? String(fields.deskripsi).trim() : ex.deskripsi,
+            kategori: fields.kategori !== undefined ? String(fields.kategori).trim() : ex.kategori,
+            penempatan: fields.penempatan !== undefined ? String(fields.penempatan).trim() : ex.penempatan,
+            foto_url: fotoUrl,
+            storage_path: storagePath,
+            urutan: fields.urutan !== undefined ? Number(fields.urutan) : ex.urutan,
+            is_featured: fields.is_featured !== undefined
+              ? (fields.is_featured === true || fields.is_featured === 1 || fields.is_featured === "1" ? 1 : 0)
+              : ex.is_featured,
+            aktif: fields.aktif !== undefined
+              ? (fields.aktif === false || fields.aktif === 0 || fields.aktif === "0" ? 0 : 1)
+              : ex.aktif,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", id)
+          .select("*")
+          .single();
+        if (error) return errRes(req, 500, error.message);
+        return jsonRes(req, 200, { success: true, message: "Data foto berhasil diperbarui.", data: updated });
+      }
+      if (method === "DELETE") {
+        if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+        const { data: ex } = await supabase.from("galeri_foto").select("storage_path").eq("id", id).maybeSingle();
+        if (!ex) return errRes(req, 404, "Foto tidak ditemukan.");
+        if (ex.storage_path) {
+          await supabase.storage.from(PUBLIC_BUCKET).remove([String(ex.storage_path)]);
+        }
+        await supabase.from("galeri_foto").delete().eq("id", id);
+        return jsonRes(req, 200, { success: true, message: "Foto dihapus dari galeri." });
+      }
+    }
+
+    // ==================== MANAJEMEN QR PERMANEN PERANGKAT DESA & SESI KERJA 12 JAM ====================
+
+    async function syncPemerintahanToUsersPg() {
+      const [{ data: pemRows }, { data: userRows }] = await Promise.all([
+        supabase.from("pemerintahan").select("*").order("urutan", { ascending: true }),
+        supabase.from("users").select("*"),
+      ]);
+      const users = userRows || [];
+      for (const p of pemRows || []) {
+        const baseName = String(p.nama || "").split(",")[0].trim().toLowerCase();
+        const matched = users.find((u) => String(u.full_name || "").split(",")[0].trim().toLowerCase() === baseName);
+        if (!matched) {
+          const slug = baseName.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "perangkat";
+          const uname = `${slug}_${p.id}`;
+          const nipd = `CBN-SOTK-${String(p.id).padStart(3, "0")}`;
+          const defaultPwHash = await hashPasswordPbkdf2("123456");
+          await supabase.from("users").insert({
+            username: uname,
+            nipd,
+            password_hash: defaultPwHash,
+            full_name: p.nama,
+            jabatan: p.jabatan,
+            role: "perangkat",
+            aktif: p.aktif,
+          });
+        }
+      }
+    }
+
+    if (method === "GET" && pathname === "/api/absensi/my-session") {
+      const nowSec = Math.floor(Date.now() / 1000);
+      await supabase
+        .from("absensi_sesi_kerja")
+        .update({ is_active: 0, ended_at_epoch: nowSec })
+        .eq("is_active", 1)
+        .lte("expires_at_epoch", nowSec);
+
+      const [{ data: myQr }, { data: activeSes }, { data: cfg }] = await Promise.all([
+        supabase.from("perangkat_qr_codes").select("id, qr_uid, label_nama, label_jabatan, is_active, created_at").eq("user_id", authUser.sub).maybeSingle(),
+        supabase.from("absensi_sesi_kerja").select("*").eq("user_id", authUser.sub).eq("is_active", 1).gt("expires_at_epoch", nowSec).order("id", { ascending: false }).limit(1).maybeSingle(),
+        supabase.from("pengaturan_absensi").select("*").eq("id", 1).maybeSingle(),
+      ]);
+
+      return jsonRes(req, 200, {
+        success: true,
+        data: {
+          has_permanent_qr: Boolean(myQr),
+          qr_active: myQr ? Number(myQr.is_active) === 1 : false,
+          qr_uid: myQr ? myQr.qr_uid : null,
+          active_work_session: activeSes
+            ? { ...activeSes, remaining_seconds: Math.max(0, Number(activeSes.expires_at_epoch) - nowSec) }
+            : null,
+          durasi_sesi_jam: cfg ? Number(cfg.durasi_sesi_jam) : 12,
+          server_now_epoch: nowSec,
+        },
+      });
+    }
+
+    if (method === "GET" && pathname === "/api/admin/qr-perangkat") {
+      if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+      await syncPemerintahanToUsersPg();
+      const nowSec = Math.floor(Date.now() / 1000);
+      await supabase
+        .from("absensi_sesi_kerja")
+        .update({ is_active: 0, ended_at_epoch: nowSec })
+        .eq("is_active", 1)
+        .lte("expires_at_epoch", nowSec);
+
+      const [
+        { data: staffUsers },
+        { data: qrRows },
+        { data: activeSessions },
+        { data: recentSessions },
+        { data: settingsRow },
+      ] = await Promise.all([
+        supabase.from("users").select("id, username, nipd, full_name, jabatan, role, aktif").order("id", { ascending: true }),
+        supabase.from("perangkat_qr_codes").select("*"),
+        supabase.from("absensi_sesi_kerja").select("*").eq("is_active", 1).gt("expires_at_epoch", nowSec),
+        supabase.from("absensi_sesi_kerja").select("*, users(full_name, jabatan, nipd)").order("id", { ascending: false }).limit(40),
+        supabase.from("pengaturan_absensi").select("*").eq("id", 1).maybeSingle(),
+      ]);
+
+      const formattedRecent = (recentSessions || []).map((s: Record<string, unknown>) => {
+        const u = (s.users || {}) as Record<string, unknown>;
+        return {
+          ...s,
+          full_name: u.full_name || "-",
+          jabatan: u.jabatan || "-",
+          nipd: u.nipd || "-",
+        };
+      });
+
+      const perangkat = (staffUsers || []).map((u) => {
+        const qr = (qrRows || []).find((q) => Number(q.user_id) === Number(u.id)) || null;
+        const ses = (activeSessions || []).find((s) => Number(s.user_id) === Number(u.id)) || null;
+        return {
+          user_id: u.id,
+          username: u.username,
+          nipd: u.nipd || "-",
+          full_name: u.full_name,
+          jabatan: u.jabatan,
+          role: u.role,
+          user_aktif: Number(u.aktif) === 1,
+          has_qr: Boolean(qr),
+          qr: qr
+            ? {
+                id: qr.id,
+                qr_uid: qr.qr_uid,
+                qr_token: qr.qr_token,
+                is_active: Number(qr.is_active) === 1,
+                revoked_count: qr.revoked_count,
+                created_at: qr.created_at,
+                updated_at: qr.updated_at,
+              }
+            : null,
+          active_session: ses
+            ? {
+                session_uid: ses.session_uid,
+                waktu_mulai: ses.waktu_mulai,
+                waktu_berakhir: ses.waktu_berakhir,
+                durasi_jam: ses.durasi_jam,
+                status_kehadiran: ses.status_kehadiran,
+                remaining_seconds: Math.max(0, Number(ses.expires_at_epoch) - nowSec),
+              }
+            : null,
+        };
+      });
+
+      return jsonRes(req, 200, {
+        success: true,
+        data: {
+          settings: settingsRow || { durasi_sesi_jam: 12, jam_masuk_baku: "08:00", toleransi_menit: 15 },
+          server_now_epoch: nowSec,
+          perangkat,
+          recent_work_sessions: formattedRecent,
+        },
+      });
+    }
+
+    if (method === "POST" && pathname === "/api/admin/qr-perangkat/generate") {
+      if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+      await syncPemerintahanToUsersPg();
+      const fields = await parseBody(req);
+      const regenerate = fields.regenerate === true || fields.regenerate === "1";
+      const generateAll = fields.all === true || fields.all === "1" || fields.mode === "all";
+      let targetIds: number[] = [];
+
+      if (generateAll) {
+        const { data: activeStaff } = await supabase.from("users").select("id").eq("aktif", 1).order("id", { ascending: true });
+        targetIds = (activeStaff || []).map((r) => Number(r.id));
+      } else if (Array.isArray(fields.user_ids)) {
+        targetIds = fields.user_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+      } else if (fields.user_id) {
+        targetIds = [Number(fields.user_id)];
+      }
+
+      if (targetIds.length === 0) {
+        return errRes(req, 400, "Pilih minimal satu perangkat desa untuk dibuatkan QR Code.");
+      }
+
+      let createdCount = 0;
+      let skippedCount = 0;
+
+      for (const uid of targetIds) {
+        const { data: u } = await supabase.from("users").select("*").eq("id", uid).maybeSingle();
+        if (!u) continue;
+        const { data: existingQr } = await supabase.from("perangkat_qr_codes").select("*").eq("user_id", uid).maybeSingle();
+        if (existingQr && !regenerate) {
+          skippedCount++;
+          continue;
+        }
+        const qrUid = `PRF-${randomHex(4).toUpperCase()}`;
+        const qrToken = `CBNSTF.${qrUid}.${randomHex(20)}`;
+        if (existingQr && regenerate) {
+          await supabase
+            .from("perangkat_qr_codes")
+            .update({
+              qr_uid: qrUid,
+              qr_token: qrToken,
+              label_nama: u.full_name,
+              label_jabatan: u.jabatan,
+              is_active: 1,
+              revoked_count: Number(existingQr.revoked_count || 0) + 1,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", existingQr.id);
+          createdCount++;
+        } else {
+          await supabase.from("perangkat_qr_codes").insert({
+            user_id: uid,
+            qr_uid: qrUid,
+            qr_token: qrToken,
+            label_nama: u.full_name,
+            label_jabatan: u.jabatan,
+            is_active: 1,
+            created_by: authUser.sub,
+          });
+          createdCount++;
+        }
+      }
+
+      return jsonRes(req, 201, {
+        success: true,
+        message: createdCount > 0
+          ? `Berhasil menerbitkan ${createdCount} QR Permanen Perangkat Desa${skippedCount > 0 ? ` (${skippedCount} QR lama tetap dipertahankan)` : ""}.`
+          : `Seluruh ${skippedCount} perangkat terpilih sudah memiliki QR Permanen aktif.`,
+        data: { created_count: createdCount, kept_existing_count: skippedCount },
+      });
+    }
+
+    const toggleQrMatch = pathname.match(/^\/api\/admin\/qr-perangkat\/(\d+)\/toggle$/);
+    if (method === "PATCH" && toggleQrMatch) {
+      if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+      const qrId = Number(toggleQrMatch[1]);
+      const { data: ex } = await supabase.from("perangkat_qr_codes").select("*").eq("id", qrId).maybeSingle();
+      if (!ex) return errRes(req, 404, "Data QR perangkat tidak ditemukan.");
+      const fields = await parseBody(req);
+      const nextActive = fields.is_active !== undefined ? (fields.is_active ? 1 : 0) : (Number(ex.is_active) === 1 ? 0 : 1);
+      await supabase.from("perangkat_qr_codes").update({ is_active: nextActive, updated_at: new Date().toISOString() }).eq("id", qrId);
+      return jsonRes(req, 200, {
+        success: true,
+        message: nextActive ? `QR Permanen milik ${ex.label_nama} diaktifkan kembali.` : `QR Permanen milik ${ex.label_nama} dinonaktifkan.`,
+        data: { id: qrId, is_active: Boolean(nextActive) },
+      });
+    }
+
+    if (method === "PUT" && pathname === "/api/admin/qr-perangkat/settings") {
+      if (!isAdmin) return errRes(req, 403, "Hanya administrator desa yang memiliki izin ini.");
+      const fields = await parseBody(req);
+      const durasi = Number(fields.durasi_sesi_jam ?? 12);
+      if (!Number.isInteger(durasi) || durasi < 1 || durasi > 24) {
+        return errRes(req, 400, "Durasi sesi kerja harus antara 1 sampai 24 jam (standar 12 jam).");
+      }
+      const jamMasuk = String(fields.jam_masuk_baku || "08:00").trim();
+      const toleransi = Math.max(0, Number(fields.toleransi_menit ?? 15));
+      await supabase.from("pengaturan_absensi").upsert({
+        id: 1,
+        durasi_sesi_jam: durasi,
+        jam_masuk_baku: jamMasuk,
+        toleransi_menit: toleransi,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "id" });
+      return jsonRes(req, 200, {
+        success: true,
+        message: `Konfigurasi sesi kerja (${durasi} jam) berhasil disimpan.`,
+        data: { durasi_sesi_jam: durasi, jam_masuk_baku: jamMasuk, toleransi_menit: toleransi },
       });
     }
 

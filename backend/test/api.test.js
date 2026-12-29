@@ -441,6 +441,177 @@ describe('Desa Cibinuang Backend API & Security Suite', () => {
     assert.equal(gpsCreated.json.data.metode, 'GPS');
   });
 
+  it('Admin Photo Gallery Management (Galeri Desa) CRUD & Permanent Unique Staff QR with 12-Hour Work Session work end-to-end', async () => {
+    // 1. Public gallery initially seeded
+    const initialGaleri = await req('GET', '/api/galeri');
+    assert.equal(initialGaleri.status, 200);
+    assert.ok(Array.isArray(initialGaleri.json.data));
+    const startCount = initialGaleri.json.data.length;
+
+    // Non-admin perangkat cannot upload/delete admin gallery photos
+    const forbidGaleri = await req('POST', '/api/admin/galeri', {
+      token: perangkatToken,
+      body: { judul: 'Tes', kategori: 'Kegiatan desa', foto_base64: SAMPLE_PNG_BASE64 },
+    });
+    assert.equal(forbidGaleri.status, 403);
+
+    // Admin uploads new featured gallery photo
+    const createFoto = await req('POST', '/api/admin/galeri', {
+      token: adminToken,
+      body: {
+        judul: 'Kegiatan Musyawarah Desa Cibinuang',
+        deskripsi: 'Dokumentasi rapat pembangunan desa.',
+        kategori: 'Kegiatan desa',
+        penempatan: 'galeri',
+        urutan: 1,
+        is_unggulan: 1,
+        aktif: 1,
+        foto_base64: SAMPLE_PNG_BASE64,
+      },
+    });
+    assert.equal(createFoto.status, 201);
+    const fotoId = createFoto.json.data.id;
+    assert.match(createFoto.json.data.foto_url, /^\/uploads\/galeri_.*\.png$/);
+
+    // Public gallery reflects new photo immediately
+    const afterAddGaleri = await req('GET', '/api/galeri');
+    assert.equal(afterAddGaleri.json.data.length, startCount + 1);
+
+    // Admin updates metadata & category
+    const updateFoto = await req('PUT', `/api/admin/galeri/${fotoId}`, {
+      token: adminToken,
+      body: {
+        judul: 'Musrenbangdes Desa Cibinuang 2026',
+        kategori: 'Pemerintahan desa',
+        aktif: 0,
+      },
+    });
+    assert.equal(updateFoto.status, 200);
+    assert.equal(updateFoto.json.data.aktif, 0);
+
+    // Inactive photo hidden from public
+    const afterHideGaleri = await req('GET', '/api/galeri');
+    assert.equal(afterHideGaleri.json.data.length, startCount);
+
+    // Admin deletes photo
+    const delFoto = await req('DELETE', `/api/admin/galeri/${fotoId}`, {
+      token: adminToken,
+    });
+    assert.equal(delFoto.status, 200);
+
+    // 2. Permanent Unique Staff QR + 12-Hour Work Session
+    // Bulk generate permanent QRs for all registered officials in 1 action
+    const bulkGen = await req('POST', '/api/admin/qr-perangkat/generate', {
+      token: adminToken,
+      body: { all: true, regenerate: false },
+    });
+    assert.equal(bulkGen.status, 201);
+    assert.ok(bulkGen.json.data.created_count >= 6);
+
+    const list1 = await req('GET', '/api/admin/qr-perangkat', { token: adminToken });
+    assert.equal(list1.status, 200);
+    assert.ok(Array.isArray(list1.json.data.perangkat));
+    assert.ok(list1.json.data.perangkat.length >= 6);
+
+    const qrAsep = list1.json.data.perangkat.find((x) => x.username === 'perangkat');
+    const qrSiti = list1.json.data.perangkat.find((x) => x.username === 'kaur_keuangan');
+    assert.ok(qrAsep && qrAsep.qr && qrAsep.qr.qr_token.startsWith('CBNSTF.'));
+    assert.ok(qrSiti && qrSiti.qr && qrSiti.qr.qr_token.startsWith('CBNSTF.'));
+    assert.notEqual(qrAsep.qr.qr_token, qrSiti.qr.qr_token);
+
+    const originalAsepQrToken = qrAsep.qr.qr_token;
+
+    // Calling generate again with regenerate=false keeps existing permanent QR unchanged!
+    const repeatGen = await req('POST', '/api/admin/qr-perangkat/generate', {
+      token: adminToken,
+      body: { all: true, regenerate: false },
+    });
+    assert.equal(repeatGen.status, 201);
+    assert.equal(repeatGen.json.data.created_count, 0);
+
+    const listAfterRepeat = await req('GET', '/api/admin/qr-perangkat', { token: adminToken });
+    const qrAsepAfter = listAfterRepeat.json.data.perangkat.find((x) => x.username === 'perangkat');
+    assert.equal(qrAsepAfter.qr.qr_token, originalAsepQrToken);
+
+    // Official B (Siti) attempting to scan Official A's (Asep) permanent QR -> 403 QR_OWNER_MISMATCH
+    const wrongOwnerScan = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkat2Token,
+      body: { qr_token: originalAsepQrToken },
+    });
+    assert.equal(wrongOwnerScan.status, 403);
+    assert.equal(wrongOwnerScan.json.details.code, 'QR_OWNER_MISMATCH');
+
+    // Rightful owner (Asep) scans their permanent QR -> 201 + starts 12-hour work session
+    const validPermScan1 = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: originalAsepQrToken },
+    });
+    assert.equal(validPermScan1.status, 201);
+    assert.equal(validPermScan1.json.data.durasi_jam, 12);
+    const firstWorkSessionUid = validPermScan1.json.data.session_uid;
+    assert.ok(firstWorkSessionUid);
+
+    // GET /api/absensi/my-session shows active 12-hour session
+    const mySess = await req('GET', '/api/absensi/my-session', {
+      token: perangkatToken,
+    });
+    assert.equal(mySess.status, 200);
+    assert.ok(mySess.json.data.active_work_session);
+    assert.equal(mySess.json.data.active_work_session.session_uid, firstWorkSessionUid);
+
+    // Scanning the SAME QR while 12-hour work session is still active -> 409 ALREADY_ATTENDED
+    const dupActiveSessionScan = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: originalAsepQrToken },
+    });
+    assert.equal(dupActiveSessionScan.status, 409);
+    assert.equal(dupActiveSessionScan.json.details.code, 'ALREADY_ATTENDED');
+
+    // Admin disables Asep's QR -> scan rejected with 403 QR_DISABLED
+    const disableQr = await req('PATCH', `/api/admin/qr-perangkat/${qrAsep.qr.id}/toggle`, {
+      token: adminToken,
+      body: { is_active: false },
+    });
+    assert.equal(disableQr.status, 200);
+
+    const disabledScan = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: originalAsepQrToken },
+    });
+    assert.equal(disabledScan.status, 403);
+    assert.equal(disabledScan.json.details.code, 'QR_DISABLED');
+
+    // Re-enable Asep's QR
+    const enableQr = await req('PATCH', `/api/admin/qr-perangkat/${qrAsep.qr.id}/toggle`, {
+      token: adminToken,
+      body: { is_active: true },
+    });
+    assert.equal(enableQr.status, 200);
+
+    // Simulate 12 hours passing on server clock -> work session expires, QR STAYS THE SAME!
+    getDb()
+      .prepare('UPDATE absensi_sesi_kerja SET expires_at_epoch = ? WHERE session_uid = ?')
+      .run(Math.floor(Date.now() / 1000) - 5, firstWorkSessionUid);
+
+    // Asep scans the EXACT SAME permanent QR after 12 hours -> 201 + new work session created!
+    const nextDaySameQrScan = await req('POST', '/api/absensi/scan-qr', {
+      token: perangkatToken,
+      body: { qr_token: originalAsepQrToken },
+    });
+    assert.equal(nextDaySameQrScan.status, 201);
+    assert.notEqual(nextDaySameQrScan.json.data.session_uid, firstWorkSessionUid);
+
+    // Revoke/regenerate Asep's QR -> old QR invalidated, new permanent QR issued
+    const regenOne = await req('POST', '/api/admin/qr-perangkat/generate', {
+      token: adminToken,
+      body: { user_ids: [qrAsep.user_id], regenerate: true },
+    });
+    assert.equal(regenOne.status, 201);
+    const listAfterRegen = await req('GET', '/api/admin/qr-perangkat', { token: adminToken });
+    const newAsepQr = listAfterRegen.json.data.perangkat.find((x) => x.username === 'perangkat');
+    assert.notEqual(newAsepQr.qr.qr_token, originalAsepQrToken);
+  });
+
   it('Production Clean Data Policy, UMKM CRUD, Password Change, Rate Limiter, and DB Backup Snapshot work end-to-end', async () => {
     // 1. Clean production seed: no fictional citizen NIK/complaints pre-seeded unless SEED_SAMPLE_CITIZENS=true
     const allSurat = await req('GET', '/api/surat', { token: adminToken });

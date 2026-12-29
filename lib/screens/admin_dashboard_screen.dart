@@ -1,11 +1,15 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/admin_galeri_tab.dart';
 import '../widgets/admin_pemerintahan_tab.dart';
 import '../widgets/admin_qr_absensi_tab.dart';
 import '../widgets/admin_umkm_sistem_tabs.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/desa_image.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -455,6 +459,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void _showBeritaFormDialog({Map<String, dynamic>? existing}) {
     final messenger = ScaffoldMessenger.of(context);
     final isEdit = existing != null;
+    final picker = ImagePicker();
     final judulController =
         TextEditingController(text: existing?['judul']?.toString() ?? '');
     final tanggalController =
@@ -463,157 +468,325 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         TextEditingController(text: existing?['snippet']?.toString() ?? '');
     final isiController =
         TextEditingController(text: existing?['isi_lengkap']?.toString() ?? '');
+    String? selectedGambarUrl = existing?['gambar_url']?.toString();
+    XFile? pickedFoto;
+    Uint8List? pickedBytes;
+    bool removeFoto = false;
     bool isPublished = existing == null ? true : existing['is_published'] != 0;
     bool saving = false;
     String? err;
+    final galleryChoices = GalleryPhotoCache.instance.photos;
 
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setStateDialog) => AlertDialog(
-          title: Text(
-            isEdit ? 'Edit Berita Desa' : 'Tulis Berita Desa Baru',
-            style: AppTheme.heading(size: 18, color: AppTheme.forestGreen),
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: judulController,
-                    style: AppTheme.body(size: 14, color: AppTheme.inkPrimary),
-                    decoration: AppTheme.inputDecoration(
-                      label: 'Judul Berita *',
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: tanggalController,
-                    style: AppTheme.body(size: 14, color: AppTheme.inkPrimary),
-                    decoration: AppTheme.inputDecoration(
-                      label: 'Tanggal Publikasi (opsional)',
-                      hint: 'Contoh: 28 Desember 2026',
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: snippetController,
-                    maxLines: 2,
-                    style: AppTheme.body(size: 14, color: AppTheme.inkPrimary),
-                    decoration: AppTheme.inputDecoration(
-                      label: 'Ringkasan Singkat (opsional)',
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: isiController,
-                    maxLines: 5,
-                    style: AppTheme.body(size: 14, color: AppTheme.inkPrimary),
-                    decoration: AppTheme.inputDecoration(
-                      label: 'Isi Lengkap Berita *',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    activeThumbColor: AppTheme.forestGreen,
-                    title: Text(
-                      'Tampilkan ke Publik (Terbitkan)',
-                      style: AppTheme.body(
-                        size: 13.5,
-                        color: AppTheme.inkPrimary,
-                        weight: FontWeight.w600,
+        builder: (context, setStateDialog) {
+          final previewUrl = removeFoto
+              ? ''
+              : ApiService.resolveImageUrl(selectedGambarUrl);
+          return AlertDialog(
+            title: Text(
+              isEdit ? 'Edit Berita Desa' : 'Tulis Berita Desa Baru',
+              style: AppTheme.heading(size: 18, color: AppTheme.forestGreen),
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 540),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Foto Utama Berita (Upload atau Pilih dari Galeri Desa)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppTheme.cream,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                        border: Border.all(color: AppTheme.borderSubtle),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Foto Dokumentasi Berita (Opsional)',
+                            style: AppTheme.label(
+                                size: 12.5, color: AppTheme.inkPrimary),
+                          ),
+                          const SizedBox(height: 8),
+                          if (pickedBytes != null)
+                            ClipRRect(
+                              borderRadius:
+                                  BorderRadius.circular(AppTheme.radiusSm),
+                              child: SizedBox(
+                                height: 148,
+                                width: double.infinity,
+                                child: Image.memory(
+                                  pickedBytes!,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            )
+                          else if (previewUrl.isNotEmpty)
+                            SizedBox(
+                              height: 148,
+                              width: double.infinity,
+                              child: DesaImage(
+                                imageUrl: previewUrl,
+                                borderRadius:
+                                    BorderRadius.circular(AppTheme.radiusSm),
+                                cacheWidth: 640,
+                              ),
+                            ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              OutlinedButton.icon(
+                                style: AppTheme.secondaryOutlineStyle(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 11, vertical: 8),
+                                ),
+                                onPressed: () async {
+                                  final file = await picker.pickImage(
+                                    source: ImageSource.gallery,
+                                    maxWidth: 1440,
+                                    maxHeight: 1440,
+                                    imageQuality: 84,
+                                  );
+                                  if (file != null) {
+                                    final bytes = await file.readAsBytes();
+                                    setStateDialog(() {
+                                      pickedFoto = file;
+                                      pickedBytes = bytes;
+                                      removeFoto = false;
+                                    });
+                                  }
+                                },
+                                icon: const Icon(Icons.upload_file_outlined,
+                                    size: 15),
+                                label: const Text('Unggah Foto'),
+                              ),
+                              if (galleryChoices.isNotEmpty)
+                                PopupMenuButton<String>(
+                                  tooltip: 'Pilih dari Galeri Foto Desa',
+                                  onSelected: (url) {
+                                    setStateDialog(() {
+                                      selectedGambarUrl = url;
+                                      pickedFoto = null;
+                                      pickedBytes = null;
+                                      removeFoto = false;
+                                    });
+                                  },
+                                  itemBuilder: (_) => galleryChoices
+                                      .take(12)
+                                      .map(
+                                        (g) => PopupMenuItem<String>(
+                                          value: g['foto_url']?.toString() ?? '',
+                                          child: Text(
+                                            '${g['judul'] ?? 'Foto'} (${g['kategori'] ?? '-'})',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 11, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.white,
+                                      borderRadius: BorderRadius.circular(
+                                          AppTheme.radiusSm),
+                                      border: Border.all(
+                                          color: AppTheme.forestGreen),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.photo_library_outlined,
+                                          size: 15,
+                                          color: AppTheme.forestGreen,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Pilih dari Galeri Desa',
+                                          style: AppTheme.label(
+                                            size: 12.5,
+                                            color: AppTheme.forestGreen,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              if (pickedBytes != null || previewUrl.isNotEmpty)
+                                TextButton(
+                                  onPressed: () {
+                                    setStateDialog(() {
+                                      pickedFoto = null;
+                                      pickedBytes = null;
+                                      selectedGambarUrl = null;
+                                      removeFoto = true;
+                                    });
+                                  },
+                                  child: const Text(
+                                    'Hapus Foto',
+                                    style: TextStyle(
+                                        color: AppTheme.statusDanger),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                    value: isPublished,
-                    onChanged: (val) => setStateDialog(() => isPublished = val),
-                  ),
-                  if (err != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      err!,
-                      style: AppTheme.body(
-                          size: 12.5, color: AppTheme.statusDanger),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: judulController,
+                      style:
+                          AppTheme.body(size: 14, color: AppTheme.inkPrimary),
+                      decoration: AppTheme.inputDecoration(
+                        label: 'Judul Berita *',
+                      ),
                     ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: tanggalController,
+                      style:
+                          AppTheme.body(size: 14, color: AppTheme.inkPrimary),
+                      decoration: AppTheme.inputDecoration(
+                        label: 'Tanggal Publikasi (opsional)',
+                        hint: 'Contoh: 28 Desember 2026',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: snippetController,
+                      maxLines: 2,
+                      style:
+                          AppTheme.body(size: 14, color: AppTheme.inkPrimary),
+                      decoration: AppTheme.inputDecoration(
+                        label: 'Ringkasan Singkat (opsional)',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: isiController,
+                      maxLines: 5,
+                      style:
+                          AppTheme.body(size: 14, color: AppTheme.inkPrimary),
+                      decoration: AppTheme.inputDecoration(
+                        label: 'Isi Lengkap Berita *',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: AppTheme.forestGreen,
+                      title: Text(
+                        'Tampilkan ke Publik (Terbitkan)',
+                        style: AppTheme.body(
+                          size: 13.5,
+                          color: AppTheme.inkPrimary,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      value: isPublished,
+                      onChanged: (val) =>
+                          setStateDialog(() => isPublished = val),
+                    ),
+                    if (err != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        err!,
+                        style: AppTheme.body(
+                            size: 12.5, color: AppTheme.statusDanger),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(ctx),
-              child: const Text('Batal'),
-            ),
-            ElevatedButton(
-              style: AppTheme.primaryButtonStyle(),
-              onPressed: saving
-                  ? null
-                  : () async {
-                      if (judulController.text.trim().isEmpty ||
-                          isiController.text.trim().isEmpty) {
-                        setStateDialog(
-                            () => err = 'Judul dan isi berita wajib diisi.');
-                        return;
-                      }
-                      setStateDialog(() {
-                        saving = true;
-                        err = null;
-                      });
-                      try {
-                        if (isEdit) {
-                          await ApiService.updateBerita(
-                            id: (existing['id'] as num).toInt(),
-                            judul: judulController.text,
-                            isiLengkap: isiController.text,
-                            tanggal: tanggalController.text,
-                            snippet: snippetController.text,
-                            isPublished: isPublished,
-                          );
-                        } else {
-                          await ApiService.createBerita(
-                            judul: judulController.text,
-                            isiLengkap: isiController.text,
-                            tanggal: tanggalController.text,
-                            snippet: snippetController.text,
-                            isPublished: isPublished,
-                          );
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                child: const Text('Batal'),
+              ),
+              ElevatedButton(
+                style: AppTheme.primaryButtonStyle(),
+                onPressed: saving
+                    ? null
+                    : () async {
+                        if (judulController.text.trim().isEmpty ||
+                            isiController.text.trim().isEmpty) {
+                          setStateDialog(
+                              () => err = 'Judul dan isi berita wajib diisi.');
+                          return;
                         }
-                        if (!ctx.mounted) return;
-                        Navigator.pop(ctx);
-                        messenger.showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              isEdit
-                                  ? 'Berita berhasil diperbarui.'
-                                  : 'Berita baru berhasil ditambahkan.',
-                            ),
-                            backgroundColor: AppTheme.statusSuccess,
-                          ),
-                        );
-                        _loadAllData();
-                      } catch (e) {
                         setStateDialog(() {
-                          saving = false;
-                          err = e.toString();
+                          saving = true;
+                          err = null;
                         });
-                      }
-                    },
-              child: saving
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: AppTheme.white),
-                    )
-                  : Text(isEdit ? 'Simpan Perubahan' : 'Terbitkan Berita'),
-            ),
-          ],
-        ),
+                        try {
+                          if (isEdit) {
+                            await ApiService.updateBerita(
+                              id: (existing['id'] as num).toInt(),
+                              judul: judulController.text,
+                              isiLengkap: isiController.text,
+                              tanggal: tanggalController.text,
+                              snippet: snippetController.text,
+                              gambarUrl: selectedGambarUrl,
+                              foto: pickedFoto,
+                              removeFoto: removeFoto,
+                              isPublished: isPublished,
+                            );
+                          } else {
+                            await ApiService.createBerita(
+                              judul: judulController.text,
+                              isiLengkap: isiController.text,
+                              tanggal: tanggalController.text,
+                              snippet: snippetController.text,
+                              gambarUrl: selectedGambarUrl,
+                              foto: pickedFoto,
+                              isPublished: isPublished,
+                            );
+                          }
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                isEdit
+                                    ? 'Berita berhasil diperbarui.'
+                                    : 'Berita baru berhasil ditambahkan.',
+                              ),
+                              backgroundColor: AppTheme.statusSuccess,
+                            ),
+                          );
+                          _loadAllData();
+                        } catch (e) {
+                          setStateDialog(() {
+                            saving = false;
+                            err = e.toString();
+                          });
+                        }
+                      },
+                child: saving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: AppTheme.white),
+                      )
+                    : Text(isEdit ? 'Simpan Perubahan' : 'Terbitkan Berita'),
+              ),
+            ],
+          );
+        },
       ),
     ).whenComplete(() {
       judulController.dispose();
@@ -1163,7 +1336,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ('surat', 'Permohonan Surat', _suratList.length, Icons.description_outlined),
         ('pengaduan', 'Pengaduan Warga', _pengaduanList.length, Icons.forum_outlined),
         ('pemerintahan', 'Struktur Pemerintahan', (_summary['total_pemerintahan'] as num?)?.toInt() ?? 0, Icons.account_balance_outlined),
-        ('qr_absensi', 'QR & Rekap Absensi', _absensiList.length, Icons.qr_code_scanner_rounded),
+        ('qr_absensi', 'Manajemen QR Perangkat', (_summary['total_qr_perangkat'] as num?)?.toInt() ?? _absensiList.length, Icons.qr_code_scanner_rounded),
+        ('galeri', 'Manajemen Foto / Galeri', (_summary['total_galeri'] as num?)?.toInt() ?? 0, Icons.photo_library_outlined),
         ('umkm', 'Katalog UMKM Desa', (_summary['total_umkm'] as num?)?.toInt() ?? 0, Icons.storefront_outlined),
         ('berita', 'Publikasi Berita', _beritaList.length, Icons.newspaper_outlined),
         ('agenda', 'Agenda Kegiatan', _agendaList.length, Icons.event_note_outlined),
@@ -1319,6 +1493,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return AdminPemerintahanTab(onDataChanged: _loadAllData);
       case 'qr_absensi':
         return AdminQrAbsensiTab(onDataChanged: _loadAllData);
+      case 'galeri':
+        return AdminGaleriTab(onDataChanged: _loadAllData);
       case 'umkm':
         return AdminUmkmTab(onDataChanged: _loadAllData);
       case 'berita':
@@ -1511,14 +1687,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (fotoUrl.isNotEmpty) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(AppTheme.radiusSm),
-                child: Image.network(
-                  fotoUrl,
-                  width: 72,
-                  height: 72,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              SizedBox(
+                width: 72,
+                height: 72,
+                child: DesaImage(
+                  imageUrl: fotoUrl,
+                  title: 'Lampiran Pengaduan ${p['kode_laporan'] ?? ''}',
+                  subtitle: p['kategori']?.toString(),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                  enableLightboxOnTap: true,
+                  cacheWidth: 320,
                 ),
               ),
               const SizedBox(width: 14),
@@ -1665,12 +1843,28 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Widget _buildBeritaAdminRow(Map<String, dynamic> b) {
     final published = b['is_published'] != 0;
+    final imgUrl = ApiService.resolveImageUrl(b['gambar_url']?.toString());
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (imgUrl.isNotEmpty) ...[
+              SizedBox(
+                width: 64,
+                height: 64,
+                child: DesaImage(
+                  imageUrl: imgUrl,
+                  title: b['judul']?.toString(),
+                  subtitle: b['tanggal']?.toString(),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                  enableLightboxOnTap: true,
+                  cacheWidth: 260,
+                ),
+              ),
+              const SizedBox(width: 14),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1876,14 +2070,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return Row(
       children: [
         if (fotoUrl.isNotEmpty) ...[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppTheme.radiusSm),
-            child: Image.network(
-              fotoUrl,
-              width: 54,
-              height: 54,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          SizedBox(
+            width: 54,
+            height: 54,
+            child: DesaImage(
+              imageUrl: fotoUrl,
+              title: 'Swafoto Presensi ${row['full_name'] ?? ''}',
+              subtitle: row['waktu_absen']?.toString(),
+              borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+              enableLightboxOnTap: true,
+              cacheWidth: 260,
             ),
           ),
           const SizedBox(width: 14),

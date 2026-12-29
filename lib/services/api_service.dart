@@ -299,6 +299,27 @@ class ApiService {
     );
   }
 
+  static Future<List<Map<String, dynamic>>> fetchGaleri({
+    bool includeInactive = false,
+    String? kategori,
+    String? penempatan,
+    String? query,
+  }) async {
+    final params = <String, String>{};
+    if (includeInactive) params['all'] = '1';
+    if (kategori != null && kategori.trim().isNotEmpty) {
+      params['kategori'] = kategori.trim();
+    }
+    if (penempatan != null && penempatan.trim().isNotEmpty) {
+      params['penempatan'] = penempatan.trim();
+    }
+    if (query != null && query.trim().isNotEmpty) params['q'] = query.trim();
+    final res = await _get('/api/galeri', params);
+    return List<Map<String, dynamic>>.from(
+      (res['data'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+    );
+  }
+
   // ==================== PRIVACY-BY-DESIGN: LACAK LAPORAN / SURAT ====================
 
   static Future<Map<String, dynamic>> trackLaporan({
@@ -659,17 +680,25 @@ class ApiService {
     required String isiLengkap,
     String? tanggal,
     String? snippet,
+    String? gambarUrl,
+    XFile? foto,
     bool isPublished = true,
   }) async {
-    final res = await _post('/api/admin/berita', {
+    final payload = <String, dynamic>{
       'judul': judul.trim(),
       'isi_lengkap': isiLengkap.trim(),
       if (tanggal != null && tanggal.trim().isNotEmpty)
         'tanggal': tanggal.trim(),
       if (snippet != null && snippet.trim().isNotEmpty)
         'snippet': snippet.trim(),
+      if (gambarUrl != null && gambarUrl.trim().isNotEmpty)
+        'gambar_url': gambarUrl.trim(),
       'is_published': isPublished,
-    });
+    };
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _post('/api/admin/berita', payload);
     return Map<String, dynamic>.from(res['data'] as Map);
   }
 
@@ -679,9 +708,12 @@ class ApiService {
     required String isiLengkap,
     String? tanggal,
     String? snippet,
+    String? gambarUrl,
+    XFile? foto,
+    bool removeFoto = false,
     required bool isPublished,
   }) async {
-    final res = await _put('/api/admin/berita/$id', {
+    final payload = <String, dynamic>{
       'judul': judul.trim(),
       'isi_lengkap': isiLengkap.trim(),
       if (tanggal != null && tanggal.trim().isNotEmpty)
@@ -689,7 +721,15 @@ class ApiService {
       if (snippet != null && snippet.trim().isNotEmpty)
         'snippet': snippet.trim(),
       'is_published': isPublished,
-    });
+    };
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    } else if (removeFoto) {
+      payload['remove_foto'] = true;
+    } else if (gambarUrl != null) {
+      payload['gambar_url'] = gambarUrl.trim();
+    }
+    final res = await _put('/api/admin/berita/$id', payload);
     return Map<String, dynamic>.from(res['data'] as Map);
   }
 
@@ -884,6 +924,124 @@ class ApiService {
 
   static Future<Map<String, dynamic>> createBackupSnapshot() async {
     final res = await _post('/api/admin/backups', {});
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  // ==================== ADMIN: GALERI FOTO / MANAJEMEN FOTO DESA ====================
+
+  static Future<Map<String, dynamic>> createGaleriFoto({
+    required String judul,
+    required String kategori,
+    String deskripsi = '',
+    String penempatan = 'galeri',
+    int urutan = 0,
+    bool isFeatured = false,
+    bool aktif = true,
+    String? fotoUrl,
+    XFile? foto,
+  }) async {
+    final payload = <String, dynamic>{
+      'judul': judul.trim(),
+      'deskripsi': deskripsi.trim(),
+      'kategori': kategori.trim(),
+      'penempatan': penempatan.trim(),
+      'urutan': urutan,
+      'is_featured': isFeatured ? 1 : 0,
+      'aktif': aktif ? 1 : 0,
+    };
+    if (fotoUrl != null && fotoUrl.trim().isNotEmpty) {
+      payload['foto_url'] = fotoUrl.trim();
+    }
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _post('/api/admin/galeri', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> updateGaleriFoto({
+    required int id,
+    required String judul,
+    required String kategori,
+    String deskripsi = '',
+    String penempatan = 'galeri',
+    int urutan = 0,
+    bool isFeatured = false,
+    bool aktif = true,
+    String? fotoUrl,
+    XFile? foto,
+  }) async {
+    final payload = <String, dynamic>{
+      'judul': judul.trim(),
+      'deskripsi': deskripsi.trim(),
+      'kategori': kategori.trim(),
+      'penempatan': penempatan.trim(),
+      'urutan': urutan,
+      'is_featured': isFeatured ? 1 : 0,
+      'aktif': aktif ? 1 : 0,
+    };
+    if (fotoUrl != null && fotoUrl.trim().isNotEmpty) {
+      payload['foto_url'] = fotoUrl.trim();
+    }
+    if (foto != null) {
+      payload['foto_base64'] = await _xfileToBase64DataUri(foto);
+    }
+    final res = await _put('/api/admin/galeri/$id', payload);
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<void> deleteGaleriFoto(int id) async {
+    await _delete('/api/admin/galeri/$id');
+  }
+
+  // ==================== ADMIN & PERANGKAT: QR PERMANEN + SESI KERJA 12 JAM ====================
+
+  static Future<Map<String, dynamic>> fetchMyWorkSession() async {
+    final res = await _get('/api/absensi/my-session');
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> fetchAdminQrPerangkat() async {
+    final res = await _get('/api/admin/qr-perangkat');
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> generatePermanentQrPerangkat({
+    int? userId,
+    List<int>? userIds,
+    bool all = false,
+    bool regenerate = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'regenerate': regenerate,
+      if (all) 'all': true,
+      if (userId != null) 'user_id': userId,
+      if (userIds != null && userIds.isNotEmpty) 'user_ids': userIds,
+    };
+    final res = await _post('/api/admin/qr-perangkat/generate', payload);
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  static Future<Map<String, dynamic>> togglePermanentQrStatus({
+    required int qrId,
+    required bool isActive,
+  }) async {
+    final res = await _patch('/api/admin/qr-perangkat/$qrId/toggle', {
+      'is_active': isActive,
+    });
+    return Map<String, dynamic>.from(res['data'] as Map);
+  }
+
+  static Future<Map<String, dynamic>> updateWorkSessionSettings({
+    required int durasiSesiJam,
+    required String jamMasukBaku,
+    required int toleransiMenit,
+  }) async {
+    final res = await _put('/api/admin/qr-perangkat/settings', {
+      'durasi_sesi_jam': durasiSesiJam,
+      'jam_masuk_baku': jamMasukBaku.trim(),
+      'toleransi_menit': toleransiMenit,
+    });
     return Map<String, dynamic>.from(res['data'] as Map);
   }
 }
