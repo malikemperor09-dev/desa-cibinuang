@@ -1003,15 +1003,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(10),
+                    width: 46,
+                    height: 46,
+                    padding: const EdgeInsets.all(4.5),
                     decoration: BoxDecoration(
-                      color: AppTheme.sageGreen,
+                      color: AppTheme.cream,
                       borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                      border: Border.all(color: AppTheme.borderSubtle),
                     ),
-                    child: const Icon(
-                      Icons.space_dashboard_outlined,
-                      color: AppTheme.forestGreen,
-                      size: 24,
+                    child: Image.asset(
+                      AppTheme.navbarLogoAsset,
+                      fit: BoxFit.contain,
                     ),
                   ),
                   const SizedBox(width: 14),

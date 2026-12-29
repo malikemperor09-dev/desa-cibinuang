@@ -648,16 +648,18 @@ class _AbsensiScreenState extends State<AbsensiScreen>
                       Row(
                         children: [
                           Container(
-                            padding: const EdgeInsets.all(10),
+                            width: 46,
+                            height: 46,
+                            padding: const EdgeInsets.all(4.5),
                             decoration: BoxDecoration(
-                              color: AppTheme.sageGreen,
+                              color: AppTheme.cream,
                               borderRadius:
                                   BorderRadius.circular(AppTheme.radiusSm),
+                              border: Border.all(color: AppTheme.borderSubtle),
                             ),
-                            child: const Icon(
-                              Icons.qr_code_scanner_rounded,
-                              color: AppTheme.forestGreen,
-                              size: 24,
+                            child: Image.asset(
+                              AppTheme.navbarLogoAsset,
+                              fit: BoxFit.contain,
                             ),
                           ),
                           const SizedBox(width: 14),

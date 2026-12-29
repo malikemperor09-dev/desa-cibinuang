@@ -79,6 +79,21 @@ class _AppScaffoldState extends State<AppScaffold> {
                     ),
                     child: Row(
                       children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          padding: const EdgeInsets.all(3.5),
+                          decoration: BoxDecoration(
+                            color: AppTheme.white,
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusSm),
+                          ),
+                          child: Image.asset(
+                            AppTheme.navbarLogoAsset,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                        const SizedBox(width: 11),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -92,9 +107,9 @@ class _AppScaffoldState extends State<AppScaffold> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Menu navigasi portal desa',
+                                'Kabupaten Kuningan • Jawa Barat',
                                 style: AppTheme.caption(
-                                  size: 12,
+                                  size: 11.5,
                                   color: AppTheme.warmSand,
                                 ),
                               ),
